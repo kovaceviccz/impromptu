@@ -242,6 +242,7 @@ export const roundResultsSchema = z.strictObject({
 export type RoundResults = z.output<typeof roundResultsSchema>;
 
 export const votingSummarySchema = z.strictObject({
+  roundId: z.string().nullable(),
   voteEligible: z.boolean().optional(),
   results: roundResultsSchema.nullable().optional(),
   votingEndsAt: z.string().nullable(),
@@ -275,6 +276,7 @@ export const topicContracts = {
     body: z.strictObject({
       lobbyId: z.string().min(1),
       token: z.string().min(1),
+      roundId: z.uuid(),
       choice: z.enum(["0", "1"]).nullable(),
     }),
     response: votingSummarySchema,

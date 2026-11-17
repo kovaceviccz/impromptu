@@ -1427,7 +1427,7 @@ describe("ending rounds", () => {
       app.inject({
         method: "POST",
         url: "/api/topics/dream-cheating/vote",
-        payload: { lobbyId, token, choice },
+        payload: { lobbyId, token, roundId: voting.roundId, choice },
       });
     expect((await send("0", creatorIdentity)).statusCode).toBe(409);
     expect((await send("0")).json()).toMatchObject({
@@ -1775,6 +1775,8 @@ describe.each(["starter", "created"] as const)(
         ).statusCode,
       ).toBe(200);
       expect((await read())?.voting).toBeNull();
+      const startedRoundId = (await read())?.roundId;
+      expect(startedRoundId).toEqual(expect.any(String));
       expect(
         (
           await app.inject({
@@ -1786,6 +1788,18 @@ describe.each(["starter", "created"] as const)(
       ).toBe(200);
       const next = (await read())!.voting!;
       expect(next.roundId).not.toBe(voting.roundId);
+      expect(next.roundId).toBe(startedRoundId);
+      const staleVote = await app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/vote`,
+        payload: {
+          lobbyId: id,
+          token: "viewer",
+          roundId: "00000000-0000-4000-8000-000000000001",
+          choice: "1",
+        },
+      });
+      expect(staleVote.statusCode).toBe(409);
       expect(next.votes).toEqual({});
       expect(next.eligible).toContain("viewer");
       await expire();

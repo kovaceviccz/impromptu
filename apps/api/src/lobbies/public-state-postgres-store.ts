@@ -38,12 +38,20 @@ export function createPostgresPublicLobbyStateStore(
         );
       return updated > 0;
     },
-    async updateState(topicId, expectedState, state, roundEndsAt, voting) {
+    async updateState(
+      topicId,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      roundId,
+    ) {
       const updated = await orm.em.fork().nativeUpdate(
         PublicLobbyStateEntity,
         { topicId, state: expectedState },
         {
           state,
+          ...(roundId !== undefined ? { roundId } : {}),
           ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
           ...(voting !== undefined ? { voting } : {}),
         },
@@ -68,15 +76,15 @@ export function createPostgresPublicLobbyStateStore(
             lobby.voting && Date.parse(lobby.voting.endsAt) <= now.getTime(),
         );
     },
-    async submitVote(id, identity, choice) {
+    async submitVote(id, identity, roundId, choice) {
       const rows: unknown[] = await orm.em
         .fork()
         .getConnection()
         .execute(
           `update "public_lobby_state" set voting = jsonb_set(voting, '{votes}', (voting->'votes') || jsonb_build_object(?::text, ?::text))
          where "topic_id" = ? and state = 'VOTING' and (voting->>'endsAt')::timestamptz > clock_timestamp()
-         and jsonb_exists(voting->'eligible', ?::text) returning "topic_id"`,
-          [identity, choice, id, identity],
+         and voting->>'roundId' = ? and jsonb_exists(voting->'eligible', ?::text) returning "topic_id"`,
+          [identity, choice, id, roundId, identity],
         );
       return rows.length > 0;
     },
@@ -89,6 +97,7 @@ function toRecord(entity: PublicLobbyStateEntity): PublicLobbyState {
     topicId: entity.topicId,
     hostIdentity: entity.hostIdentity,
     state: entity.state,
+    roundId: entity.roundId,
     roundEndsAt: entity.roundEndsAt,
     voting: entity.voting,
   };

@@ -145,6 +145,7 @@ const {
 
 beforeEach(() => {
   submitVoteRequest.mockImplementation(async (_, input) => ({
+    roundId: "11111111-1111-4111-8111-111111111111",
     votingEndsAt: new Date(Date.now() + 30000).toISOString(),
     voteCounts: input.choice === "1" ? [0, 1] : [0, 0],
     selectedVote: input.choice,
@@ -160,6 +161,7 @@ beforeEach(() => {
   getParticipants.mockResolvedValue({
     hostIdentity: null,
     state: "WAITING",
+    roundId: "11111111-1111-4111-8111-111111111111",
     votingEndsAt: new Date(Date.now() + 30000).toISOString(),
     voteCounts: [1, 0],
     selectedVote: "0",
@@ -498,6 +500,7 @@ describe("DebateExperience", () => {
       expect(submitVoteRequest).toHaveBeenCalledWith(join.topicId, {
         lobbyId: join.lobbyId,
         token: join.token,
+        roundId: "11111111-1111-4111-8111-111111111111",
         choice: null,
       }),
     );
@@ -510,6 +513,7 @@ describe("DebateExperience", () => {
       expect(submitVoteRequest).toHaveBeenCalledWith(join.topicId, {
         lobbyId: join.lobbyId,
         token: join.token,
+        roundId: "11111111-1111-4111-8111-111111111111",
         choice: "1",
       }),
     );
@@ -1304,6 +1308,7 @@ describe("Participant roster", () => {
       state: "VOTING",
       hostIdentity: null,
       participants: [],
+      roundId: "11111111-1111-4111-8111-111111111111",
       votingEndsAt: endsAt,
       voteCounts: [1, 0],
       selectedVote: "0",
@@ -1365,6 +1370,7 @@ describe("Participant roster", () => {
         state: "ENDED",
         hostIdentity: null,
         participants: [],
+        roundId: "11111111-1111-4111-8111-111111111111",
         votingEndsAt: new Date(0).toISOString(),
         voteCounts: counts,
         selectedVote: null,
@@ -1408,6 +1414,7 @@ describe("Participant roster", () => {
       state: "VOTING",
       hostIdentity: null,
       participants: [],
+      roundId: "11111111-1111-4111-8111-111111111111",
       votingEndsAt: new Date(0).toISOString(),
       voteCounts: [0, 0],
       selectedVote: null,
@@ -1436,6 +1443,7 @@ describe("Participant roster", () => {
       state: "VOTING",
       hostIdentity: null,
       participants: [],
+      roundId: "11111111-1111-4111-8111-111111111111",
       votingEndsAt: new Date(Date.now() + 30000).toISOString(),
       voteCounts: [0, 0],
       selectedVote: null,
@@ -1469,6 +1477,7 @@ describe("Participant roster", () => {
         state: "VOTING",
         hostIdentity: null,
         participants: [],
+        roundId: "11111111-1111-4111-8111-111111111111",
         votingEndsAt: new Date(Date.now() + 30_000).toISOString(),
         voteCounts: [0, 0],
         selectedVote: null,
@@ -1503,6 +1512,7 @@ describe("Participant roster", () => {
       await act(async () => {
         if (outcome === "accepted")
           resolve({
+            roundId: "11111111-1111-4111-8111-111111111111",
             votingEndsAt: new Date(Date.now() + 30_000).toISOString(),
             voteCounts: [0, 1],
             selectedVote: "1",

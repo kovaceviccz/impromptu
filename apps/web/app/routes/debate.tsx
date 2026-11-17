@@ -707,6 +707,7 @@ function RoomChat({
 }
 
 type VotingStatus = {
+  roundId?: string | null;
   votingEndsAt?: string | null;
   voteCounts?: [number, number];
   selectedVote?: "0" | "1" | null;
@@ -725,6 +726,7 @@ function ParticipantStatus({
     hostIdentity: string | null;
     state: LobbyState;
     roundEndsAt?: string | null;
+    roundId?: string | null;
     votingEndsAt?: string | null;
     voteCounts?: [number, number];
     selectedVote?: "0" | "1" | null;
@@ -1119,6 +1121,7 @@ function AudiencePanel({
     if (
       !canVote ||
       votingClosed ||
+      !voting.roundId ||
       !voting.votingEndsAt ||
       Date.now() >= Date.parse(voting.votingEndsAt) ||
       votePending.current
@@ -1134,6 +1137,7 @@ function AudiencePanel({
       const result = await submitVote(join.topicId, {
         lobbyId: join.lobbyId,
         token: join.token,
+        roundId: voting.roundId,
         choice,
       });
       onVote(result);
@@ -1626,6 +1630,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       hostIdentity: string | null;
       state: LobbyState;
       roundEndsAt?: string | null;
+      roundId?: string | null;
       votingEndsAt?: string | null;
       voteCounts?: [number, number];
       selectedVote?: "0" | "1" | null;

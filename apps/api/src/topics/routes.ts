@@ -276,13 +276,16 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     const participants = await options.livekit.listParticipants(
       `debate-${lobbyId}`,
     );
+    const current = publicLobby
+      ? await options.publicLobbyState.find(lobbyId)
+      : await findLobby(lobbyId);
     const updated = await store.updateState(
       lobbyId,
       "DEBATE_IN_PROGRESS",
       "VOTING",
       undefined,
       {
-        roundId: randomUUID(),
+        roundId: current?.roundId ?? randomUUID(),
         endsAt: new Date(Date.now() + 30_000).toISOString(),
         eligible: participants
           .filter((p) => p.role === "spectator")
@@ -396,7 +399,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     async (request, reply) => {
       const topic = await resolveTopic(request.params.topicId);
       if (!topic) return reply.code(404).send({ message: "Topic not found" });
-      const { lobbyId, token, choice } = request.body;
+      const { lobbyId, token, roundId, choice } = request.body;
       const identity = await options.livekit.verifyParticipantToken(
         token,
         `debate-${lobbyId}`,
@@ -420,7 +423,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           lobby.expiresAt <= new Date())
       )
         return reply.code(404).send({ message: "Lobby not found" });
-      if (!(await store.submitVote(lobbyId, identity, choice)))
+      if (!(await store.submitVote(lobbyId, identity, roundId, choice)))
         return reply.code(409).send({
           message:
             "Voting is closed or you are not eligible to vote this round.",
@@ -605,6 +608,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             "DEBATE_IN_PROGRESS",
             roundEndsAt,
             null,
+            randomUUID(),
           )
         : await options.privateLobbies.updateState(
             lobbyId,
@@ -612,6 +616,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             "DEBATE_IN_PROGRESS",
             roundEndsAt,
             null,
+            randomUUID(),
           );
       if (!updated) {
         const latestState = isPublicLobby

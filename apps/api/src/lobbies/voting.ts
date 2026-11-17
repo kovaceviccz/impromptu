@@ -34,6 +34,7 @@ export function votingSummary(voting?: Voting | null, identity?: string) {
         ? 0
         : 1;
   return {
+    roundId: voting?.roundId ?? null,
     votingEndsAt: voting?.endsAt ?? null,
     voteCounts,
     selectedVote: identity ? (voting?.votes[identity] ?? null) : null,

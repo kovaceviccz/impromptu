@@ -7,6 +7,7 @@ export class PublicLobbyStateEntity {
   topicId!: string;
   hostIdentity!: string | null;
   state!: LobbyState;
+  roundId!: string | null;
   roundEndsAt!: Date | null;
   voting!: Voting | null;
 }
@@ -34,6 +35,7 @@ export const PublicLobbyStateSchema = new EntitySchema<PublicLobbyStateEntity>({
       nullable: true,
     },
     voting: { type: "json", columnType: "jsonb", nullable: true },
+    roundId: { type: "uuid", fieldName: "round_id", nullable: true },
     roundEndsAt: { type: Date, fieldName: "round_ends_at", nullable: true },
     state: {
       type: "string",

@@ -258,7 +258,12 @@ export async function sendRoomChatMessage(input: {
 
 export async function submitVote(
   topicId: string,
-  input: { lobbyId: string; token: string; choice: "0" | "1" | null },
+  input: {
+    lobbyId: string;
+    token: string;
+    roundId: string;
+    choice: "0" | "1" | null;
+  },
 ) {
   return readResponse(
     await postJson(

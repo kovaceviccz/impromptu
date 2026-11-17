@@ -10,6 +10,7 @@ describe.each(["private", "public"] as const)("%s voting deadline", (kind) => {
     vi.useFakeTimers();
     const endsAt = "2026-11-02T12:00:30.000Z";
     const voting = {
+      roundId: "current-round",
       endsAt,
       eligible: ["spectator"],
       votes: {},
@@ -36,17 +37,35 @@ describe.each(["private", "public"] as const)("%s voting deadline", (kind) => {
         ? privateStore.findById("lobby")
         : publicStore.find("lobby");
     vi.setSystemTime(Date.parse(endsAt) - 2);
-    expect(await store.submitVote("lobby", "late-joiner", "0")).toBe(false);
-    expect(await store.submitVote("lobby", "spectator", "0")).toBe(true);
+    expect(
+      await store.submitVote("lobby", "spectator", "previous-round", "0"),
+    ).toBe(false);
+    expect(votingSummary((await read())?.voting).voteCounts).toEqual([0, 0]);
+    expect(
+      await store.submitVote("lobby", "late-joiner", "current-round", "0"),
+    ).toBe(false);
+    expect(
+      await store.submitVote("lobby", "spectator", "current-round", "0"),
+    ).toBe(true);
     vi.setSystemTime(Date.parse(endsAt) - 1);
-    expect(await store.submitVote("lobby", "spectator", "1")).toBe(true);
-    expect(await store.submitVote("lobby", "spectator", "1")).toBe(true);
+    expect(
+      await store.submitVote("lobby", "spectator", "current-round", "1"),
+    ).toBe(true);
+    expect(
+      await store.submitVote("lobby", "spectator", "current-round", "1"),
+    ).toBe(true);
     expect(votingSummary((await read())?.voting).voteCounts).toEqual([0, 1]);
     for (const offset of [0, 1, 60_000]) {
       vi.setSystemTime(Date.parse(endsAt) + offset);
-      expect(await store.submitVote("lobby", "spectator", "0")).toBe(false);
-      expect(await store.submitVote("lobby", "spectator", null)).toBe(false);
-      expect(await store.submitVote("lobby", "late-joiner", "0")).toBe(false);
+      expect(
+        await store.submitVote("lobby", "spectator", "current-round", "0"),
+      ).toBe(false);
+      expect(
+        await store.submitVote("lobby", "spectator", "current-round", null),
+      ).toBe(false);
+      expect(
+        await store.submitVote("lobby", "late-joiner", "current-round", "0"),
+      ).toBe(false);
       expect(votingSummary((await read())?.voting)).toMatchObject({
         voteCounts: [0, 1],
         results: {

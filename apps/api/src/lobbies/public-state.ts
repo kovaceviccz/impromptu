@@ -5,6 +5,7 @@ export type PublicLobbyState = {
   topicId: string;
   hostIdentity: string | null;
   state: LobbyState;
+  roundId?: string | null;
   roundEndsAt?: Date | null;
   voting?: Voting | null;
 };
@@ -23,12 +24,14 @@ export interface PublicLobbyStateStore {
     state: LobbyState,
     roundEndsAt?: Date | null,
     voting?: Voting | null,
+    roundId?: string,
   ): Promise<boolean>;
   dueRounds(now: Date): Promise<PublicLobbyState[]>;
   dueVotes(now: Date): Promise<PublicLobbyState[]>;
   submitVote(
     id: string,
     identity: string,
+    roundId: string,
     choice: "0" | "1" | null,
   ): Promise<boolean>;
   close(): Promise<void>;
@@ -62,12 +65,20 @@ export function createMemoryPublicLobbyStateStore(
       states.set(topicId, { ...current, hostIdentity: identity });
       return true;
     },
-    async updateState(topicId, expectedState, state, roundEndsAt, voting) {
+    async updateState(
+      topicId,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      roundId,
+    ) {
       const current = states.get(topicId);
       if (!current || current.state !== expectedState) return false;
       states.set(topicId, {
         ...current,
         state,
+        ...(roundId !== undefined ? { roundId } : {}),
         ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
         ...(voting !== undefined ? { voting } : {}),
       });
@@ -89,9 +100,14 @@ export function createMemoryPublicLobbyStateStore(
           Date.parse(lobby.voting.endsAt) <= now.getTime(),
       );
     },
-    async submitVote(id, identity, choice) {
+    async submitVote(id, identity, roundId, choice) {
       const current = states.get(id);
-      if (!current || current.state !== "VOTING") return false;
+      if (
+        !current ||
+        current.state !== "VOTING" ||
+        current.voting?.roundId !== roundId
+      )
+        return false;
       const voting = recordVote(current.voting, identity, choice, new Date());
       if (!voting) return false;
       states.set(id, { ...current, voting });

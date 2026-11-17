@@ -14,6 +14,7 @@ export class PrivateLobbyEntity {
   tags!: LobbyTag[];
   visibility!: "public" | "private";
   state!: LobbyState;
+  roundId!: string | null;
   roundEndsAt!: Date | null;
   voting!: Voting | null;
   codeHash!: string | null;
@@ -92,6 +93,7 @@ export const PrivateLobbySchema = new EntitySchema<PrivateLobbyEntity>({
     },
     visibility: { type: "string", columnType: "text", defaultRaw: "'private'" },
     voting: { type: "json", columnType: "jsonb", nullable: true },
+    roundId: { type: "uuid", fieldName: "round_id", nullable: true },
     roundEndsAt: { type: Date, fieldName: "round_ends_at", nullable: true },
     state: {
       type: "string",
