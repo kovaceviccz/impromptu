@@ -1,3 +1,4 @@
+import { topicPresets } from "./data.js";
 import {
   createMemoryPublicLobbyStateStore,
   type PublicLobbyStateStore,
@@ -14,7 +15,6 @@ import {
   createMemoryPrivateLobbyStore,
   type PrivateLobbyStore,
 } from "../lobbies/store.js";
-import { topicPresets } from "./data.js";
 import {
   createLiveKitGateway,
   type DebateRole,
@@ -26,6 +26,10 @@ import {
   type DebateResultStore,
 } from "../statistics/store.js";
 import { SESSION_COOKIE } from "../accounts/routes.js";
+import {
+  createMemoryTopicPromptStore,
+  type TopicPromptStore,
+} from "./prompt-store.js";
 
 const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
 const debaterInput = {
@@ -103,14 +107,18 @@ async function testApp(
     publicLobbyState?: PublicLobbyStateStore;
     accounts?: AccountStore;
     debateResults?: DebateResultStore;
+    prompts?: TopicPromptStore;
+    adminEmails?: string[];
   } = {},
 ) {
   const app = await buildApp({
     mail: options.mail,
     publicOrigin: options.publicOrigin,
     publicLobbyState: options.publicLobbyState,
+    adminEmails: options.adminEmails,
     accounts: options.accounts ?? createMemoryAccountStore(),
     debateResults: options.debateResults ?? createMemoryDebateResultStore(),
+    prompts: options.prompts,
     livekit,
     privateLobbies,
     livekitPublicUrl: "ws://localhost:7880",
@@ -152,6 +160,218 @@ async function readyDebaters(
 }
 
 describe("API contracts", () => {
+  it("allows admins to close a lobby and notifies every participant", async () => {
+    const accounts = createMemoryAccountStore();
+    const createdAdmin = await accounts.create({
+      username: "moderator",
+      email: "admin@example.com",
+      passwordHash: "unused",
+    });
+    if ("duplicates" in createdAdmin)
+      throw new Error("Admin account creation failed");
+    const session = await accounts.createSession(createdAdmin.account.id);
+    const privateLobbies = createMemoryPrivateLobbyStore();
+    const { active, broadcasts, gateway, removed } = fakeLiveKit();
+    const app = await testApp(gateway, privateLobbies, {
+      accounts,
+      adminEmails: ["admin@example.com"],
+    });
+    const lobbyResponse = await app.inject({
+      method: "POST",
+      url: apiContract.createLobby.path,
+      payload: {
+        name: "Should admins close rooms?",
+        sides: ["Yes", "No"],
+        category: "Society",
+        visibility: "private",
+        displayName: "Host",
+        intent: "spectator",
+      },
+    });
+    const lobby = apiContract.createLobby.response.parse(lobbyResponse.json());
+    const roomName = `debate-${lobby.lobbyId}`;
+    active.set(roomName, [
+      {
+        displayName: "First guest",
+        identity: "guest-one",
+        role: "spectator",
+        sideIndex: null,
+      },
+      {
+        displayName: "Second guest",
+        identity: "guest-two",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+
+    const listed = await app.inject({
+      method: "GET",
+      url: apiContract.adminLobbies.path,
+      cookies: { [SESSION_COOKIE]: session.token },
+    });
+    expect(apiContract.adminLobbies.response.parse(listed.json())).toEqual([
+      expect.objectContaining({
+        id: lobby.lobbyId,
+        title: "Should admins close rooms?",
+        participantCount: 2,
+      }),
+    ]);
+
+    const closed = await app.inject({
+      method: "POST",
+      url: apiContract.closeAdminLobby.path.replace(":lobbyId", lobby.lobbyId),
+      cookies: { [SESSION_COOKIE]: session.token },
+    });
+    expect(closed.statusCode).toBe(200);
+    expect(active.get(roomName)).toEqual([]);
+    expect(removed).toEqual([
+      { roomName, identity: "guest-one" },
+      { roomName, identity: "guest-two" },
+    ]);
+    expect(broadcasts[0]?.topic).toBe("impromptu.lobby");
+    expect(await privateLobbies.findById(lobby.lobbyId)).toBeUndefined();
+  });
+
+  it("restricts prompt management to configured admins and shares saved changes", async () => {
+    const accounts = createMemoryAccountStore();
+    const admin = await accounts.create({
+      username: "prompt_admin",
+      email: "admin@example.com",
+      passwordHash: "test-only-hash",
+    });
+    const member = await accounts.create({
+      username: "prompt_member",
+      email: "member@example.com",
+      passwordHash: "test-only-hash",
+    });
+    if ("duplicates" in admin || "duplicates" in member)
+      throw new Error("Account creation failed");
+    const adminSession = await accounts.createSession(admin.account.id);
+    const memberSession = await accounts.createSession(member.account.id);
+    const { gateway } = fakeLiveKit();
+    const app = await testApp(gateway, createMemoryPrivateLobbyStore(), {
+      accounts,
+      adminEmails: ["ADMIN@example.com"],
+      prompts: createMemoryTopicPromptStore(),
+    });
+    const createUrl = apiContract.createPrompt.path;
+    const newPrompt = {
+      title: "Should schools require uniforms?",
+      category: "Society",
+      sides: ["Yes: uniforms create equality", "No: students need expression"],
+    };
+
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: createUrl,
+          payload: newPrompt,
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: createUrl,
+          cookies: { [SESSION_COOKIE]: memberSession.token },
+          payload: newPrompt,
+        })
+      ).statusCode,
+    ).toBe(403);
+
+    const session = await app.inject({
+      method: "GET",
+      url: apiContract.session.path,
+      cookies: { [SESSION_COOKIE]: adminSession.token },
+    });
+    expect(session.json().account.isAdmin).toBe(true);
+
+    const created = await app.inject({
+      method: "POST",
+      url: createUrl,
+      cookies: { [SESSION_COOKIE]: adminSession.token },
+      payload: newPrompt,
+    });
+    expect(created.statusCode).toBe(200);
+    const createdPrompt = apiContract.createPrompt.response.parse(
+      created.json(),
+    );
+    expect(createdPrompt).toMatchObject(newPrompt);
+    expect(createdPrompt.id).toBe("should-schools-require-uniforms");
+
+    const duplicateTitle = await app.inject({
+      method: "POST",
+      url: createUrl,
+      cookies: { [SESSION_COOKIE]: adminSession.token },
+      payload: newPrompt,
+    });
+    const duplicatePrompt = apiContract.createPrompt.response.parse(
+      duplicateTitle.json(),
+    );
+    expect(duplicatePrompt.id).toBe("should-schools-require-uniforms-2");
+
+    expect(
+      apiContract.publicLobbies.response.parse(
+        (
+          await app.inject({
+            method: "GET",
+            url: apiContract.publicLobbies.path,
+          })
+        ).json(),
+      ),
+    ).toEqual([]);
+
+    const updated = await app.inject({
+      method: "PATCH",
+      url: apiContract.updatePrompt.path.replace(":promptId", "dream-cheating"),
+      cookies: { [SESSION_COOKIE]: adminSession.token },
+      payload: {
+        title: "Can choices in dreams be moral?",
+        category: "Philosophy",
+        sides: ["Yes: intention still matters", "No: dreams are involuntary"],
+      },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(
+      apiContract.prompts.response
+        .parse(
+          (
+            await app.inject({ method: "GET", url: apiContract.prompts.path })
+          ).json(),
+        )
+        .find((topic) => topic.id === "dream-cheating")?.title,
+    ).toBe("Can choices in dreams be moral?");
+
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: apiContract.deletePrompt.path.replace(":promptId", createdPrompt.id),
+      cookies: { [SESSION_COOKIE]: adminSession.token },
+    });
+    expect(deleted.statusCode).toBe(200);
+    await app.inject({
+      method: "DELETE",
+      url: apiContract.deletePrompt.path.replace(
+        ":promptId",
+        duplicatePrompt.id,
+      ),
+      cookies: { [SESSION_COOKIE]: adminSession.token },
+    });
+    const prompts = apiContract.prompts.response.parse(
+      (
+        await app.inject({ method: "GET", url: apiContract.prompts.path })
+      ).json(),
+    );
+    expect(
+      prompts.some(
+        (prompt) =>
+          prompt.id === createdPrompt.id || prompt.id === duplicatePrompt.id,
+      ),
+    ).toBe(false);
+  });
+
   it("uses the authenticated account as the participant identity", async () => {
     const accounts = createMemoryAccountStore();
     const created = await accounts.create({
@@ -628,7 +848,10 @@ describe("API contracts", () => {
     const store = createMemoryPrivateLobbyStore();
     const app = await testApp(gateway, store);
     const create = apiContract.createLobby;
-    const sides: [string, string] = ["Yes: it can", "No: it cannot"];
+    const sides: [string, string] = [
+      "Yes: intention still matters",
+      "No: dreams are involuntary",
+    ];
 
     const invalid = await app.inject({
       method: create.method,
@@ -694,7 +917,7 @@ describe("API contracts", () => {
       method: create.method,
       url: create.path,
       payload: {
-        name: "Can machines dream?",
+        name: "Can you cheat in a dream?",
         sides,
         category: "Philosophy",
         tags: ["Casual", "Beginner-friendly"],
@@ -707,7 +930,7 @@ describe("API contracts", () => {
     const publicJoin = create.response.parse(publicResponse.json());
     expect(publicJoin).toMatchObject({
       lobbyId: publicJoin.topicId,
-      topicTitle: "Can machines dream?",
+      topicTitle: "Can you cheat in a dream?",
       sides,
       visibility: "public",
       isCreator: true,
@@ -715,7 +938,7 @@ describe("API contracts", () => {
     expect(publicJoin.joinCode).toBeUndefined();
     expect(await store.findById(publicJoin.topicId)).toMatchObject({
       topicId: publicJoin.topicId,
-      name: "Can machines dream?",
+      name: "Can you cheat in a dream?",
       side0: sides[0],
       side1: sides[1],
       category: "Philosophy",
@@ -734,6 +957,7 @@ describe("API contracts", () => {
     expect(publicLobbies).toContainEqual(
       expect.objectContaining({
         topicId: publicJoin.topicId,
+        topicTitle: "Can you cheat in a dream?",
         category: "Philosophy",
         tags: ["Casual", "Beginner-friendly"],
       }),
@@ -743,7 +967,7 @@ describe("API contracts", () => {
       method: create.method,
       url: create.path,
       payload: {
-        name: "can machines DREAM?",
+        name: "CAN YOU CHEAT IN A DREAM?",
         sides,
         category: "Philosophy",
         visibility: "public",
@@ -785,7 +1009,7 @@ describe("API contracts", () => {
     expect(visible).toContainEqual(
       expect.objectContaining({
         id: publicJoin.topicId,
-        title: "Can machines dream?",
+        title: "Can you cheat in a dream?",
         sides,
         category: "Philosophy",
         tags: ["Casual", "Beginner-friendly"],
@@ -862,7 +1086,11 @@ describe("API contracts", () => {
 
   it("shows the starter topic room directly with its current participants", async () => {
     const { active, gateway } = fakeLiveKit();
-    const app = await testApp(gateway);
+    const app = await testApp(gateway, createMemoryPrivateLobbyStore(), {
+      publicLobbyState: createMemoryPublicLobbyStateStore([
+        { topicId: "dream-cheating", hostIdentity: null, state: "WAITING" },
+      ]),
+    });
     active.set("debate-dream-cheating", [
       {
         identity: "first",
@@ -896,54 +1124,33 @@ describe("API contracts", () => {
     });
   });
 
-  it("returns the predefined topics with runtime-valid status data", async () => {
-    const { active, gateway } = fakeLiveKit();
-    active.set("debate-dream-cheating", [
-      {
-        displayName: "Ada",
-        identity: "debater",
-        role: "debater",
-        sideIndex: 0,
-      },
-      {
-        displayName: "Spectator",
-        identity: "spectator-one",
-        role: "spectator",
-        sideIndex: null,
-      },
-      {
-        displayName: "Grace",
-        identity: "spectator-two",
-        role: "spectator",
-        sideIndex: null,
-      },
-    ]);
+  it("keeps the predefined prompt pool separate from public lobbies", async () => {
+    const { gateway } = fakeLiveKit();
     const app = await testApp(gateway);
 
-    const response = await app.inject({ method: "GET", url: "/api/topics" });
-    const topics = apiContract.topics.response.parse(response.json());
-
-    expect(response.statusCode).toBe(200);
-    expect(topics).toHaveLength(9);
-    expect(new Set(topicPresets.map((topic) => topic.category))).toEqual(
-      new Set(["Philosophy", "Society", "Sports", "Music", "Entertainment"]),
-    );
-
-    expect(topics[0]).toEqual({
-      id: "dream-cheating",
-      title: "Can you cheat in a dream?",
-      sides: ["Yes: intention still matters", "No: dreams are involuntary"],
-      category: "Philosophy",
-      tags: ["Open-minded"],
-      sideAvailability: [false, true],
-      debaterCount: 1,
-      spectatorCount: 2,
-      participants: [
-        { displayName: "Ada", role: "debater", sideIndex: 0 },
-        { displayName: "Spectator", role: "spectator", sideIndex: null },
-        { displayName: "Grace", role: "spectator", sideIndex: null },
-      ],
+    const promptResponse = await app.inject({
+      method: "GET",
+      url: apiContract.prompts.path,
     });
+    const prompts = apiContract.prompts.response.parse(promptResponse.json());
+    const topicsResponse = await app.inject({
+      method: "GET",
+      url: apiContract.topics.path,
+    });
+    const publicLobbiesResponse = await app.inject({
+      method: "GET",
+      url: apiContract.publicLobbies.path,
+    });
+
+    expect(prompts).toContainEqual(
+      expect.objectContaining({ id: "dream-cheating" }),
+    );
+    expect(apiContract.topics.response.parse(topicsResponse.json())).toEqual(
+      [],
+    );
+    expect(
+      apiContract.publicLobbies.response.parse(publicLobbiesResponse.json()),
+    ).toEqual([]);
   });
 
   it("reserves both requested sides and rejects a third debater", async () => {

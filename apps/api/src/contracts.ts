@@ -9,6 +9,7 @@ export {
 import { accountContracts } from "./accounts/contract.js";
 import { healthContract } from "./health/contract.js";
 import { topicContracts } from "./topics/contract.js";
+import { reportContracts } from "./reports/contract.js";
 
 export {
   forgotPasswordBodySchema,
@@ -73,16 +74,26 @@ export {
   type TopicCategory,
   type LobbyParticipant,
   type PublicLobby,
+  type AdminLobby,
   type PrivateLobbyPreview,
   type SideUnavailableError,
   type StartDebateInput,
   type StartDebateResult,
   topicPresets,
+  topicPromptSchema,
+  topicPromptInputSchema,
+  type TopicPrompt,
   type TopicPreset,
   type TopicStatus,
   type ChatMessage,
   type SendChatMessageInput,
 } from "./topics/contract.js";
+export {
+  reportSchema,
+  submitReportBodySchema,
+  type Report,
+  type SubmitReportInput,
+} from "./reports/contract.js";
 
 export const PRODUCT = {
   name: "impromptu",
@@ -94,4 +105,5 @@ export const apiContract = {
   ...accountContracts,
   ...preparationContracts,
   ...topicContracts,
+  ...reportContracts,
 } as const;

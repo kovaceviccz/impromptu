@@ -226,7 +226,7 @@ test("keeps invitations usable on narrow screens and joins when room storage is 
   await expect(
     page.getByRole("link", { name: "Mailbox", exact: true }),
   ).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "demo_host" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "demo_host" })).toBeVisible();
   expect(
     await page
       .locator("header")

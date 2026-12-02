@@ -8,11 +8,14 @@ const EMPTY_GRACE_MS = 30_000;
 /** Lifecycle coordination for the reusable built-in rooms only. */
 export function createPublicRoomSessions(options: {
   state: PublicLobbyStateStore;
+  isReusable?: (id: string) => Promise<boolean>;
   results: DebateResultStore;
   livekit: LiveKitGateway;
   onReset: (lobbyId: string, previousRoom: string) => Promise<void>;
   onChange: () => void;
 }) {
+  const isReusable =
+    options.isReusable ?? (async (id: string) => Boolean(findTopic(id)));
   const locks = new Map<string, Promise<void>>();
   // Tokens are issued before the SDK connects. Do not reset under a new join.
   const joining = new Map<string, Map<string, number>>();
@@ -35,7 +38,7 @@ export function createPublicRoomSessions(options: {
   }
 
   async function roomName(id: string) {
-    const sessionId = findTopic(id)
+    const sessionId = (await isReusable(id))
       ? (await options.state.find(id))?.sessionId
       : undefined;
     return `debate-${id}${sessionId ? `-${sessionId}` : ""}`;
@@ -54,7 +57,7 @@ export function createPublicRoomSessions(options: {
 
   // Caller holds the session lock, including while changing room membership.
   async function check(id: string, explicit = false) {
-    if (!findTopic(id)) return;
+    if (!(await isReusable(id))) return;
     const current = await options.state.find(id);
     if (!current || current.state === "EMPTY") return;
     const room = await roomName(id);
@@ -89,14 +92,14 @@ export function createPublicRoomSessions(options: {
     roomName,
     pending,
     async beforeJoin(id: string) {
-      if (!findTopic(id)) return;
+      if (!(await isReusable(id))) return;
       await check(id);
       // Also completes cleanup if a previous reset's history deletion failed.
       if ((await options.state.find(id))?.state === "EMPTY")
         await options.results.clearHistory(id);
     },
     async joined(id: string, identity: string) {
-      if (!findTopic(id)) return;
+      if (!(await isReusable(id))) return;
       const reservations = joining.get(id) ?? new Map<string, number>();
       reservations.set(identity, Date.now() + EMPTY_GRACE_MS);
       joining.set(id, reservations);
@@ -110,7 +113,7 @@ export function createPublicRoomSessions(options: {
     },
     async reconcile() {
       for (const lobby of await options.state.list()) {
-        if (findTopic(lobby.topicId) && lobby.state !== "EMPTY") {
+        if ((await isReusable(lobby.topicId)) && lobby.state !== "EMPTY") {
           await run(lobby.topicId, () => check(lobby.topicId));
         }
       }

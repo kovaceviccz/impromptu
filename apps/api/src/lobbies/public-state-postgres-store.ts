@@ -12,11 +12,6 @@ export function createPostgresPublicLobbyStateStore(
   orm: MikroORM,
 ): PublicLobbyStateStore {
   return {
-    async list() {
-      return (await orm.em.fork().find(PublicLobbyStateEntity, {})).map(
-        toRecord,
-      );
-    },
     async markEmpty(topicId, sessionId, since) {
       return (
         (await orm.em
@@ -69,6 +64,14 @@ export function createPostgresPublicLobbyStateStore(
         topicId,
       });
       return row ? toRecord(row) : undefined;
+    },
+    async list() {
+      return (await orm.em.fork().find(PublicLobbyStateEntity, {})).map(
+        toRecord,
+      );
+    },
+    async delete(topicId) {
+      await orm.em.fork().nativeDelete(PublicLobbyStateEntity, { topicId });
     },
     async updateHost(topicId, expectedIdentity, identity) {
       const updated = await orm.em

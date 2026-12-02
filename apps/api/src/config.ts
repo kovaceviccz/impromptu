@@ -6,6 +6,7 @@ const configSchema = z.object({
   MAILPIT_URL: z.url().default("http://127.0.0.1:8025"),
   PUBLIC_ORIGIN: z.url().default("http://localhost:5173"),
   MAILBOX_ACCOUNT_IDS: z.string().default(""),
+  ADMIN_EMAILS: z.string().default(""),
   HOST: z.string().default("0.0.0.0"),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   DATABASE_URL: z.url({ protocol: /^postgres(?:ql)?$/ }),

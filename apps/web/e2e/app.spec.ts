@@ -162,6 +162,7 @@ test("spectators can vote during voting and chat while debaters have a read-only
   await page.getByRole("button", { name: "Create debate" }).click();
   await page.getByText("Write your own", { exact: true }).click();
   await page.getByText("Miscellaneous", { exact: true }).click();
+  await page.getByLabel("Visibility").selectOption("private");
   await page
     .getByLabel("Topic question")
     .fill(`Voting acceptance ${Date.now()}`);
@@ -392,16 +393,18 @@ test("manages an account across registration, login, editing, and deletion", asy
 
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(page.getByRole("link", { name: username })).toBeVisible();
+  const accountMenu = page.getByRole("button", { name: username });
+  await expect(accountMenu).toBeVisible();
 
-  await page.getByRole("link", { name: username }).click();
+  await accountMenu.click();
+  await page.getByRole("menuitem", { name: "Settings" }).click();
   await page.getByLabel("Display name").fill(`${username}_display`);
   await page.getByLabel("Username").fill(`${username}_edited`);
   await page.getByLabel("Email").fill(`${username}_edited@example.com`);
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Profile updated.")).toBeVisible();
   await expect(
-    page.getByRole("link", { name: `${username}_display` }),
+    page.getByRole("button", { name: `${username}_display` }),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Delete account" }).click();

@@ -9,4 +9,6 @@ export default [
   route("register", "routes/register.tsx"),
   route("login", "routes/login.tsx"),
   route("account", "routes/account.tsx"),
+  route("admin/prompts", "routes/admin-prompts.tsx"),
+  route("admin/reports", "routes/admin-reports.tsx"),
 ] satisfies RouteConfig;

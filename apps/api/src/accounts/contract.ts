@@ -58,6 +58,7 @@ export const updateAccountBodySchema = z.strictObject({
 
 export const accountSchema = z.strictObject({
   mailboxAccess: z.literal(true).optional(),
+  isAdmin: z.literal(true).optional(),
   id: z.uuid(),
   displayName: displayNameSchema,
   username: z.string().min(1),
@@ -69,6 +70,10 @@ export const accountSchema = z.strictObject({
 export const updateAvatarBodySchema = avatarSchema;
 
 export const accountResponseSchema = z.strictObject({ account: accountSchema });
+export const adminAccountSchema = z.strictObject({
+  account: accountSchema,
+  disabled: z.boolean(),
+});
 
 export const accountStatisticsSchema = z.strictObject({
   totalDebates: z.number().int().nonnegative(),
@@ -137,7 +142,7 @@ export const accountContracts = {
     path: "/api/auth/login",
     body: loginBodySchema,
     response: accountResponseSchema,
-    errors: { 400: formErrorSchema, 401: errorSchema },
+    errors: { 400: formErrorSchema, 401: errorSchema, 403: errorSchema },
   },
   logout: {
     method: "POST",
@@ -184,6 +189,26 @@ export const accountContracts = {
     path: "/api/account",
     response: healthSchema,
     errors: { 401: errorSchema },
+  },
+  adminAccounts: {
+    method: "GET",
+    path: "/api/admin/accounts",
+    response: z.array(adminAccountSchema),
+    errors: { 401: errorSchema, 403: errorSchema },
+  },
+  disableAccount: {
+    method: "POST",
+    path: "/api/admin/accounts/:accountId/disable",
+    params: z.strictObject({ accountId: z.uuid() }),
+    response: healthSchema,
+    errors: { 401: errorSchema, 403: errorSchema, 404: errorSchema },
+  },
+  enableAccount: {
+    method: "POST",
+    path: "/api/admin/accounts/:accountId/enable",
+    params: z.strictObject({ accountId: z.uuid() }),
+    response: healthSchema,
+    errors: { 401: errorSchema, 403: errorSchema, 404: errorSchema },
   },
 } as const;
 

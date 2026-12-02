@@ -30,6 +30,7 @@ export type PrivateLobbyRecord = {
 
 export interface PrivateLobbyStore {
   create(lobby: PrivateLobbyRecord): Promise<void>;
+  listAll(): Promise<PrivateLobbyRecord[]>;
   listPublic(): Promise<PrivateLobbyRecord[]>;
   hasCreatedName(name: string): Promise<boolean>;
   findByCodeHash(codeHash: string): Promise<PrivateLobbyRecord | undefined>;
@@ -97,6 +98,9 @@ export function createMemoryPrivateLobbyStore(
       return [...lobbies.values()]
         .filter((lobby) => lobby.visibility === "public")
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    },
+    async listAll() {
+      return [...lobbies.values()];
     },
     async hasCreatedName(name) {
       return [...lobbies.values()].some(
