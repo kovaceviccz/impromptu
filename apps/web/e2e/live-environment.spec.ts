@@ -40,7 +40,7 @@ test("live account registration and login show no errors", async ({ page }) => {
   await page.getByLabel("Username or email").fill(username);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(page.getByRole("link", { name: username })).toBeVisible();
+  await expect(page.getByRole("button", { name: username })).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.goto("/account");
   await page.getByRole("button", { name: "Delete account" }).click();

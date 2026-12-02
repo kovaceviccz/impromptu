@@ -12,6 +12,8 @@ export type PublicLobbyState = {
 export interface PublicLobbyStateStore {
   claimHost(topicId: string, identity: string): Promise<PublicLobbyState>;
   find(topicId: string): Promise<PublicLobbyState | undefined>;
+  list(): Promise<PublicLobbyState[]>;
+  delete(topicId: string): Promise<void>;
   updateHost(
     topicId: string,
     expectedIdentity: string,
@@ -55,6 +57,12 @@ export function createMemoryPublicLobbyStateStore(
     },
     async find(topicId) {
       return states.get(topicId);
+    },
+    async list() {
+      return [...states.values()];
+    },
+    async delete(topicId) {
+      states.delete(topicId);
     },
     async updateHost(topicId, expectedIdentity, identity) {
       const current = states.get(topicId);

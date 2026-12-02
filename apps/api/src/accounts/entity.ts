@@ -10,6 +10,7 @@ export class AccountEntity {
   passwordHash!: string;
   resetHash!: string | null;
   resetExpiresAt!: Date | null;
+  disabledAt!: Date | null;
   createdAt!: Date;
 }
 
@@ -45,6 +46,11 @@ export const AccountSchema = new EntitySchema<AccountEntity>({
       type: Date,
       nullable: true,
       fieldName: "reset_expires_at",
+    },
+    disabledAt: {
+      type: Date,
+      nullable: true,
+      fieldName: "disabled_at",
     },
     passwordHash: {
       type: "string",

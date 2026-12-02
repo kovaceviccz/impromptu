@@ -14,6 +14,9 @@ trap 'report_failure "$?"' EXIT
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
 
+# CI uses disposable Compose volumes and needs the development schema migrated.
+export DEV_DATABASE_RESET=true
+
 # Git Bash on Windows rewrites container paths such as /documents and passes
 # /c/... host paths that Docker cannot mount. Keep container paths literal and
 # give Docker Windows-style host paths instead.
@@ -138,10 +141,10 @@ for attempt in 1 2; do
   fi
 done
 test "$(docker compose exec -T postgres psql -U impromptu -d migration_check \
-  -Atc "select count(*) from private_lobby where topic_id = id::text")" = 2
+  -Atc "select count(*) from private_lobby where topic_id = id::text")" = 1
 
 test "$(docker compose exec -T postgres psql -U impromptu -d migration_check \
-  -Atc "select count(*) from private_lobby where topic_id = id::text and creator_identity = 'd3000000-0000-4000-8000-000000000001'")" = 2
+  -Atc "select count(*) from private_lobby where topic_id = id::text and creator_identity = 'd3000000-0000-4000-8000-000000000001'")" = 1
 
 ci_stage='browser tests'
 if command -v cygpath >/dev/null 2>&1; then

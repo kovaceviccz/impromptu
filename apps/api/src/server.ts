@@ -7,7 +7,9 @@ import { openDatabase } from "./database.js";
 import { createPostgresPrivateLobbyStore } from "./lobbies/postgres-store.js";
 import { createPostgresPublicLobbyStateStore } from "./lobbies/public-state-postgres-store.js";
 import { createLiveKitGateway } from "./topics/livekit.js";
+import { createPostgresTopicPromptStore } from "./topics/prompt-postgres-store.js";
 import { createPostgresDebateResultStore } from "./statistics/postgres-store.js";
+import { createPostgresReportStore } from "./reports/postgres-store.js";
 
 const config = loadConfig();
 const production = process.env.NODE_ENV === "production";
@@ -34,6 +36,9 @@ const app = await buildApp({
   mailboxAccountIds: config.MAILBOX_ACCOUNT_IDS.split(",")
     .map((id) => id.trim())
     .filter(Boolean),
+  adminEmails: config.ADMIN_EMAILS.split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
   checkDatabase: async () => {
     const pool = await orm.em.getConnection().getNativeClient();
     await pool.query({ text: "select 1", query_timeout: 2000 });
@@ -41,6 +46,8 @@ const app = await buildApp({
   accounts: createPostgresAccountStore(orm),
   debateResults: createPostgresDebateResultStore(orm),
   privateLobbies: createPostgresPrivateLobbyStore(orm),
+  prompts: createPostgresTopicPromptStore(orm),
+  reports: createPostgresReportStore(orm),
   publicLobbyState: createPostgresPublicLobbyStateStore(orm),
   livekit: createLiveKitGateway({
     apiKey: config.LIVEKIT_API_KEY,

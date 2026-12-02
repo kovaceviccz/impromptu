@@ -7,6 +7,7 @@ import {
   topicCategories,
   topicPresets,
   type TopicCategory,
+  type TopicPrompt,
   type TopicStatus,
 } from "@impromptu/api/contracts";
 import {
@@ -25,6 +26,7 @@ import {
 } from "react-router";
 
 import { Button } from "~/components/ui/button";
+import { LobbyReportDialog } from "~/components/report-dialog";
 import { SiteHeader } from "~/components/site-header";
 import { Card, CardContent } from "~/components/ui/card";
 import {
@@ -39,6 +41,7 @@ import { Input } from "~/components/ui/input";
 import {
   createLobby as createLobbyRequest,
   getSession,
+  getPrompts,
   getTopics,
   joinTopicByCode,
   lookupPrivateLobby,
@@ -58,21 +61,27 @@ export function meta() {
 }
 
 export async function clientLoader() {
-  const [topics, account] = await Promise.all([
+  const [topics, prompts, account] = await Promise.all([
     getTopics(),
+    getPrompts(),
     // Topics remain usable when the session cannot be read.
     getSession().then(
       (session) => session.account,
       () => null,
     ),
   ]);
-  return { account, topics };
+  return { account, prompts, topics };
 }
 
 const choiceClassName =
   "relative flex min-h-10 cursor-pointer items-center justify-between gap-3 rounded-lg bg-muted/60 px-3 py-2 text-sm font-medium leading-snug transition-colors hover:bg-secondary has-checked:bg-primary/10 has-checked:text-primary has-focus-visible:ring-3 has-focus-visible:ring-ring/50";
 const choiceInputClassName =
   "peer absolute inset-0 h-full w-full cursor-pointer opacity-0";
+const easyLobbyTags = new Set<LobbyTag>([
+  "Casual",
+  "Beginner-friendly",
+  "Open-minded",
+]);
 
 type Selection = {
   topic: TopicStatus;
@@ -94,8 +103,10 @@ function parseSideIndex(value: LobbyChoice): 0 | 1 | undefined {
 
 function PrivateLobby({
   defaultDisplayName = "",
+  prompts,
 }: {
   defaultDisplayName?: string;
+  prompts: TopicPrompt[];
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -108,7 +119,7 @@ function PrivateLobby({
   const [lobbyName, setLobbyName] = useState("");
   const [affirmative, setAffirmative] = useState("");
   const [opposing, setOpposing] = useState("");
-  const [visibility, setVisibility] = useState<"public" | "private">("private");
+  const [visibility, setVisibility] = useState<"public" | "private">();
   const [selectedTags, setSelectedTags] = useState<LobbyTag[]>([]);
   const [joinCode, setJoinCode] = useState("");
   const [creatorName, setCreatorName] = useState(defaultDisplayName);
@@ -123,12 +134,16 @@ function PrivateLobby({
     event.preventDefault();
     const preset =
       topicSource === "preset"
-        ? topicPresets.find((topic) => topic.id === selectedPresetId)
+        ? prompts.find((topic) => topic.id === selectedPresetId)
         : undefined;
     const category =
       topicSource === "custom" ? selectedCategory : preset?.category;
     if (!category) {
       setError("Select a category.");
+      return;
+    }
+    if (!visibility) {
+      setError("Choose a lobby visibility.");
       return;
     }
     if (!lobbyName.trim()) {
@@ -251,7 +266,7 @@ function PrivateLobby({
         className="flex flex-wrap items-center justify-center gap-2 pt-1"
       >
         <Button
-          variant="ghost"
+          variant="default"
           type="button"
           onClick={() => {
             setActiveMode("create");
@@ -261,7 +276,7 @@ function PrivateLobby({
           Create debate
         </Button>
         <Button
-          variant="ghost"
+          variant="default"
           type="button"
           onClick={() => {
             setActiveMode("join");
@@ -295,7 +310,7 @@ function PrivateLobby({
                 <legend className="mb-2 text-sm font-medium">Categories</legend>
                 <div className="grid grid-cols-2 gap-2">
                   {Array.from(
-                    new Set(topicPresets.map((topic) => topic.category)),
+                    new Set(prompts.map((topic) => topic.category)),
                   ).map((category) => (
                     <label className={choiceClassName} key={category}>
                       <input
@@ -323,7 +338,7 @@ function PrivateLobby({
               {selectedCategories.length > 0 ? (
                 <section className="grid gap-2" aria-live="polite">
                   <h3 className="text-sm font-medium">Topics</h3>
-                  {topicPresets
+                  {prompts
                     .filter((topic) =>
                       selectedCategories.includes(topic.category),
                     )
@@ -379,7 +394,7 @@ function PrivateLobby({
                   className={
                     "rounded-md px-3 py-2 text-sm font-medium " +
                     (activeMode === "create"
-                      ? "bg-secondary text-primary"
+                      ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground")
                   }
                   id="create-lobby-tab"
@@ -412,7 +427,7 @@ function PrivateLobby({
                   className={
                     "rounded-md px-3 py-2 text-sm font-medium " +
                     (activeMode === "join"
-                      ? "bg-secondary text-primary"
+                      ? "bg-primary text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground")
                   }
                   id="join-lobby-tab"
@@ -470,7 +485,7 @@ function PrivateLobby({
                             type="radio"
                             onChange={() => {
                               setTopicSource("preset");
-                              const preset = topicPresets.find(
+                              const preset = prompts.find(
                                 (topic) => topic.id === selectedPresetId,
                               );
                               if (preset) {
@@ -609,13 +624,17 @@ function PrivateLobby({
                       <select
                         className="h-10 w-full rounded-lg border border-input bg-transparent px-3 text-sm focus-visible:ring-3 focus-visible:ring-ring/50"
                         id="lobby-visibility"
-                        value={visibility}
+                        required
+                        value={visibility ?? ""}
                         onChange={(event) => {
                           const next = event.target.value;
                           if (next === "public" || next === "private")
                             setVisibility(next);
                         }}
                       >
+                        <option disabled value="">
+                          Choose visibility
+                        </option>
                         <option value="public">Public</option>
                         <option value="private">Private</option>
                       </select>
@@ -632,7 +651,15 @@ function PrivateLobby({
                           <legend className="mb-1.5 text-sm">Tags</legend>
                           <div className="grid grid-cols-2 gap-2">
                             {lobbyTags.map((tag) => (
-                              <label className={choiceClassName} key={tag}>
+                              <label
+                                className={
+                                  "relative flex min-h-10 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm font-medium leading-snug transition-colors has-focus-visible:ring-3 has-focus-visible:ring-ring/50 " +
+                                  (easyLobbyTags.has(tag)
+                                    ? "bg-emerald-50 text-emerald-900 hover:bg-emerald-100 has-checked:bg-emerald-100"
+                                    : "bg-red-50 text-red-900 hover:bg-red-100 has-checked:bg-red-100")
+                                }
+                                key={tag}
+                              >
                                 <input
                                   checked={selectedTags.includes(tag)}
                                   className={choiceInputClassName}
@@ -648,7 +675,7 @@ function PrivateLobby({
                                 {tag}
                                 <CheckIcon
                                   aria-hidden="true"
-                                  className="size-4 shrink-0 text-primary opacity-0 peer-checked:opacity-100"
+                                  className="size-4 shrink-0 opacity-0 peer-checked:opacity-100"
                                 />
                               </label>
                             ))}
@@ -696,6 +723,7 @@ function PrivateLobby({
                       disabled={
                         busy ||
                         (topicSource === "custom" && !selectedCategory) ||
+                        !visibility ||
                         !lobbyName.trim() ||
                         !affirmative.trim() ||
                         !opposing.trim()
@@ -815,9 +843,14 @@ function PrivateLobby({
 
 export function TopicList({
   defaultDisplayName,
+  prompts = topicPresets.map((prompt) => ({
+    ...prompt,
+    sides: [prompt.sides[0], prompt.sides[1]] as [string, string],
+  })),
   topics,
 }: {
   defaultDisplayName?: string;
+  prompts?: TopicPrompt[];
   topics: TopicStatus[];
 }) {
   const [selection, setSelection] = useState<Selection>();
@@ -1070,7 +1103,10 @@ export function TopicList({
           </p>
         </section>
         {filterDialog}
-        <PrivateLobby defaultDisplayName={defaultDisplayName} />
+        <PrivateLobby
+          defaultDisplayName={defaultDisplayName}
+          prompts={prompts}
+        />
       </>
     );
   }
@@ -1116,24 +1152,33 @@ export function TopicList({
             }}
           >
             <header className="grid min-h-24 content-center gap-3 px-5 py-4 sm:min-h-28 sm:px-7">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                {topic.category ? (
-                  <span className="flex items-center gap-2 text-sm font-medium tracking-wide text-muted-foreground">
-                    {topic.category}
-                  </span>
-                ) : null}
-                {topic.tags?.length ? (
-                  <div
-                    aria-label="Lobby tags"
-                    className="flex flex-wrap gap-x-3 gap-y-1"
-                  >
-                    {topic.tags.map((tag) => (
-                      <span className="text-sm text-muted-foreground" key={tag}>
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                  {topic.category ? (
+                    <span className="flex items-center gap-2 text-sm font-medium tracking-wide text-muted-foreground">
+                      {topic.category}
+                    </span>
+                  ) : null}
+                  {topic.tags?.length ? (
+                    <div
+                      aria-label="Lobby tags"
+                      className="flex flex-wrap gap-x-3 gap-y-1"
+                    >
+                      {topic.tags.map((tag) => (
+                        <span
+                          className="text-sm text-muted-foreground"
+                          key={tag}
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+                <LobbyReportDialog
+                  topicId={topic.id}
+                  topicTitle={topic.title}
+                />
               </div>
               <h2 className="font-editorial max-w-full text-[clamp(1.5rem,5.5vw,2.75rem)] leading-tight font-semibold tracking-tight break-words">
                 {topic.title}
@@ -1322,15 +1367,19 @@ export function TopicList({
           ) : null}
         </DialogContent>
       </Dialog>
-      <PrivateLobby defaultDisplayName={defaultDisplayName} />
+      <PrivateLobby defaultDisplayName={defaultDisplayName} prompts={prompts} />
     </>
   );
 }
 
 export default function Home() {
-  const { account, topics: initialTopics } =
-    useLoaderData<typeof clientLoader>();
+  const {
+    account,
+    prompts: initialPrompts,
+    topics: initialTopics,
+  } = useLoaderData<typeof clientLoader>();
   const [topics, setTopics] = useState(initialTopics);
+  const [prompts, setPrompts] = useState(initialPrompts);
   const [topicListError, setTopicListError] = useState<string>();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1359,9 +1408,13 @@ export default function Home() {
         do {
           refreshQueued = false;
           try {
-            const latestTopics = await getTopics();
+            const [latestTopics, latestPrompts] = await Promise.all([
+              getTopics(),
+              getPrompts(),
+            ]);
             if (active) {
               setTopics(latestTopics);
+              setPrompts(latestPrompts);
               setTopicListError(undefined);
             }
           } catch {
@@ -1424,6 +1477,7 @@ export default function Home() {
         <TopicList
           defaultDisplayName={account?.displayName}
           key={location.key}
+          prompts={prompts}
           topics={topics}
         />
       </section>

@@ -7,8 +7,11 @@ import {
   type JoinInput,
   type LoginInput,
   type LobbyCreateInput,
+  type AdminLobby,
+  type Report,
   type RegisterInput,
   type StartDebateInput,
+  type TopicPrompt,
   type UpdateAccountInput,
 } from "@impromptu/api/contracts";
 
@@ -64,6 +67,127 @@ export async function getTopics() {
     headers: { accept: "application/json" },
   });
   return readResponse(response, apiContract.topics.response);
+}
+
+export async function getPrompts() {
+  const response = await fetch(apiContract.prompts.path, {
+    headers: { accept: "application/json" },
+  });
+  return readResponse(response, apiContract.prompts.response);
+}
+
+export async function submitReport(input: {
+  targetType: "lobby" | "user";
+  targetId: string;
+  targetName: string;
+  reason: string;
+  details: string;
+}) {
+  return readResponse(
+    await postJson(apiContract.submitReport.path, input),
+    apiContract.submitReport.response,
+  );
+}
+
+export async function getAdminReports(): Promise<Report[]> {
+  const response = await fetch(apiContract.adminReports.path, {
+    headers: { accept: "application/json" },
+  });
+  return readResponse(response, apiContract.adminReports.response);
+}
+
+export async function archiveReport(reportId: string) {
+  const path = apiContract.archiveReport.path.replace(
+    ":reportId",
+    encodeURIComponent(reportId),
+  );
+  return readResponse(await postJson(path), apiContract.archiveReport.response);
+}
+
+export async function getAdminAccounts() {
+  const response = await fetch(apiContract.adminAccounts.path, {
+    headers: { accept: "application/json" },
+  });
+  return readResponse(response, apiContract.adminAccounts.response);
+}
+
+export async function disableAccount(accountId: string) {
+  const path = apiContract.disableAccount.path.replace(
+    ":accountId",
+    encodeURIComponent(accountId),
+  );
+  return readResponse(
+    await postJson(path),
+    apiContract.disableAccount.response,
+  );
+}
+
+export async function enableAccount(accountId: string) {
+  const path = apiContract.enableAccount.path.replace(
+    ":accountId",
+    encodeURIComponent(accountId),
+  );
+  return readResponse(await postJson(path), apiContract.enableAccount.response);
+}
+
+export async function getAdminLobbies(): Promise<AdminLobby[]> {
+  const response = await fetch(apiContract.adminLobbies.path, {
+    headers: { accept: "application/json" },
+  });
+  return readResponse(response, apiContract.adminLobbies.response);
+}
+
+export async function closeAdminLobby(lobbyId: string) {
+  const path = apiContract.closeAdminLobby.path.replace(
+    ":lobbyId",
+    encodeURIComponent(lobbyId),
+  );
+  return readResponse(
+    await postJson(path),
+    apiContract.closeAdminLobby.response,
+  );
+}
+
+export async function createPrompt(input: Omit<TopicPrompt, "id">) {
+  return readResponse(
+    await postJson(apiContract.createPrompt.path, input),
+    apiContract.createPrompt.response,
+  );
+}
+
+export async function updatePrompt(
+  promptId: string,
+  input: Omit<TopicPrompt, "id">,
+) {
+  const path = apiContract.updatePrompt.path.replace(
+    ":promptId",
+    encodeURIComponent(promptId),
+  );
+  return readResponse(
+    await fetch(path, {
+      method: apiContract.updatePrompt.method,
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(input),
+    }),
+    apiContract.updatePrompt.response,
+  );
+}
+
+export async function deletePrompt(promptId: string) {
+  const path = apiContract.deletePrompt.path.replace(
+    ":promptId",
+    encodeURIComponent(promptId),
+  );
+  return readResponse(
+    await fetch(path, {
+      method: apiContract.deletePrompt.method,
+      headers: { accept: "application/json" },
+    }),
+    apiContract.deletePrompt.response,
+  );
 }
 
 export async function getPublicLobbies() {

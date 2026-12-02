@@ -16,12 +16,18 @@ import { accountRoutes } from "./accounts/routes.js";
 import type { AccountStore } from "./accounts/store.js";
 import { ChatPolicy } from "./chat/policy.js";
 import { healthRoutes } from "./health/routes.js";
+import { reportRoutes } from "./reports/routes.js";
+import { createMemoryReportStore, type ReportStore } from "./reports/store.js";
 import type { PrivateLobbyStore } from "./lobbies/store.js";
 import {
   createMemoryPublicLobbyStateStore,
   type PublicLobbyStateStore,
 } from "./lobbies/public-state.js";
 import type { LiveKitGateway } from "./topics/livekit.js";
+import {
+  createMemoryTopicPromptStore,
+  type TopicPromptStore,
+} from "./topics/prompt-store.js";
 import { topicRoutes } from "./topics/routes.js";
 import {
   createMemoryDebateResultStore,
@@ -34,6 +40,7 @@ type BuildAppOptions = {
   publicOrigin?: string;
   mailpitUrl?: string;
   mailboxAccountIds?: string[];
+  adminEmails?: string[];
   checkDatabase?: () => Promise<void>;
   accounts: AccountStore;
   livekit: LiveKitGateway;
@@ -46,6 +53,8 @@ type BuildAppOptions = {
   serveWeb?: boolean;
   chatPolicy?: ChatPolicy;
   debateResults?: DebateResultStore;
+  prompts?: TopicPromptStore;
+  reports?: ReportStore;
 };
 
 export async function buildApp(options: BuildAppOptions) {
@@ -56,6 +65,7 @@ export async function buildApp(options: BuildAppOptions) {
     options.publicLobbyState ?? createMemoryPublicLobbyStateStore();
   const debateResults =
     options.debateResults ?? createMemoryDebateResultStore();
+  const reports = options.reports ?? createMemoryReportStore();
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -76,6 +86,12 @@ export async function buildApp(options: BuildAppOptions) {
     mail: options.mail,
     publicOrigin: options.publicOrigin,
     mailboxAccountIds: options.mailboxAccountIds,
+    adminEmails: options.adminEmails,
+  });
+  await app.register(reportRoutes, {
+    accounts: options.accounts,
+    adminEmails: options.adminEmails,
+    reports,
   });
   await app.register(topicRoutes, {
     invitationSecret: options.invitationSecret,
@@ -89,6 +105,8 @@ export async function buildApp(options: BuildAppOptions) {
     livekitPublicUrl: options.livekitPublicUrl,
     tokenTtlSeconds: options.tokenTtlSeconds,
     chatPolicy: options.chatPolicy ?? new ChatPolicy(),
+    prompts: options.prompts ?? createMemoryTopicPromptStore(),
+    adminEmails: options.adminEmails,
   });
   app.addHook("onClose", async () => options.privateLobbies.close());
   app.addHook("onClose", async () => publicLobbyState.close());

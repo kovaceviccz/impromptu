@@ -2,7 +2,39 @@ import { apiContract, type JoinResult } from "@impromptu/api/contracts";
 import { test as base, type Response } from "@playwright/test";
 
 // Release memberships even when an assertion fails, so retries can claim the host.
-export const test = base.extend<{ trackLobby: (join: JoinResult) => void }>({
+export const test = base.extend<{
+  trackLobby: (join: JoinResult) => void;
+  starterLobby: void;
+}>({
+  starterLobby: [
+    async ({ context }, use) => {
+      for (const topicId of ["dream-cheating", "moral-lying"]) {
+        const joined = await context.request.post(
+          `/api/topics/${topicId}/join`,
+          {
+            data: { lobbyId: topicId, intent: "spectator" },
+          },
+        );
+        if (!joined.ok())
+          throw new Error(
+            `Could not start starter lobby ${topicId}: ${joined.status()}`,
+          );
+        const result = apiContract.join.response.parse(await joined.json());
+        const left = await context.request.post(
+          `/api/topics/${result.topicId}/leave`,
+          {
+            data: { lobbyId: result.lobbyId, token: result.token },
+          },
+        );
+        if (!left.ok())
+          throw new Error(
+            `Could not release starter lobby ${topicId}: ${left.status()}`,
+          );
+      }
+      await use();
+    },
+    { auto: true },
+  ],
   trackLobby: [
     async ({ context }, use) => {
       const joins = new Map<string, JoinResult>();

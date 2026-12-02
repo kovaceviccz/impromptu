@@ -7,6 +7,8 @@ import { AccountSchema, AccountSessionSchema } from "./accounts/entity.js";
 import { PrivateLobbySchema } from "./lobbies/entity.js";
 import { PublicLobbyStateSchema } from "./lobbies/public-state-entity.js";
 import { DebateResultSchema } from "./statistics/entity.js";
+import { TopicPromptSchema } from "./topics/prompt-entity.js";
+import { ReportSchema } from "./reports/entity.js";
 
 /** Opens the PostgreSQL connection shared by every persistent feature. */
 export async function openDatabase(databaseUrl: string) {
@@ -31,6 +33,8 @@ export async function openDatabase(databaseUrl: string) {
       PrivateLobbySchema,
       PublicLobbyStateSchema,
       DebateResultSchema,
+      TopicPromptSchema,
+      ReportSchema,
     ],
     extensions: [Migrator],
     migrations: {

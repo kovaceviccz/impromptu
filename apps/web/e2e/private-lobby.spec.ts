@@ -34,6 +34,7 @@ test("private codes, guests, registered users, reloads, membership recovery and 
     .click();
   await page.getByText("Write your own", { exact: true }).click();
   await page.getByText("Miscellaneous", { exact: true }).click();
+  await page.getByLabel("Visibility").selectOption("private");
   await page.getByLabel("Topic question", { exact: true }).fill(title);
   await page
     .getByLabel("Affirmative position")

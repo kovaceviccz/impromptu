@@ -40,6 +40,8 @@ function renderLogin(initialEntry = "/login") {
       { path: "/login", action: clientAction, element: <Login /> },
       { path: "/", element: <p>Home</p> },
       { path: "/account", element: <p>Account page</p> },
+      { path: "/admin/prompts", element: <p>Prompt administration</p> },
+      { path: "/admin/reports", element: <p>Report administration</p> },
     ],
     { initialEntries: [initialEntry] },
   );
@@ -86,6 +88,18 @@ describe("Login", () => {
     expect(router.state.location.pathname).toBe("/");
   });
 
+  it("takes administrators to report review after login", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, { account: { ...account, isAdmin: true } }),
+    );
+    const router = renderLogin();
+
+    submit("ada@example.com", "analytical-engine");
+
+    expect(await screen.findByText("Report administration")).toBeVisible();
+    expect(router.state.location.pathname).toBe("/admin/reports");
+  });
+
   it("denies access with a clear error for invalid credentials", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(401, { message: "Incorrect username, email, or password." }),
@@ -96,6 +110,20 @@ describe("Login", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Incorrect username, email, or password.",
+    );
+    expect(router.state.location.pathname).toBe("/login");
+  });
+
+  it("explains when a matching account has been disabled", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(403, { message: "This account has been disabled." }),
+    );
+    const router = renderLogin();
+
+    submit("ada_lovelace", "analytical-engine");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This account has been disabled.",
     );
     expect(router.state.location.pathname).toBe("/login");
   });

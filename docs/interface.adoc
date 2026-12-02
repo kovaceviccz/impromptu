@@ -146,6 +146,13 @@ account page. The account page places profile
 editing before a compact statistics summary. Log out sits near the account
 heading; account deletion remains a separate action with confirmation.
 
+== Administration
+
+After signing in, administrators land on report review. The admin screen lists
+open and archived reports, active lobbies, and user accounts. Reports can be
+archived, accounts can be disabled, and active lobbies can be closed. A lobby
+closure sends all participants back to the home screen.
+
 == Chat
 
 Only spectators send messages, while debaters receive a read-only transcript;

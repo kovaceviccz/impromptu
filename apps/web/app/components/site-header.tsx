@@ -1,6 +1,7 @@
 import { PRODUCT, type Account } from "@impromptu/api/contracts";
+import { Menu } from "@base-ui/react/menu";
 import { CircleUserIcon } from "lucide-react";
-import { Link } from "react-router";
+import { Form, Link } from "react-router";
 
 import { buttonVariants } from "~/components/ui/button";
 
@@ -19,16 +20,70 @@ export function SiteHeader({ account }: { account: Account | null }) {
           className="flex min-w-0 items-center gap-1 sm:gap-2"
         >
           {account ? (
-            <Link
-              className={buttonVariants({
-                variant: "ghost",
-                className: "min-w-0 shrink",
-              })}
-              to="/account"
-            >
-              <CircleUserIcon />
-              <span className="truncate">{account.displayName}</span>
-            </Link>
+            <>
+              {account.isAdmin ? (
+                <>
+                  <Link
+                    className={buttonVariants({
+                      variant: "ghost",
+                      className: "min-w-0 shrink",
+                    })}
+                    to="/admin/reports"
+                  >
+                    Reports
+                  </Link>
+                  <Link
+                    className={buttonVariants({
+                      variant: "ghost",
+                      className: "min-w-0 shrink",
+                    })}
+                    to="/admin/prompts"
+                  >
+                    Prompts
+                  </Link>
+                </>
+              ) : null}
+              <Menu.Root>
+                <Menu.Trigger
+                  aria-label={account.displayName}
+                  className={buttonVariants({
+                    variant: "ghost",
+                    className: "min-w-0 shrink",
+                  })}
+                >
+                  <CircleUserIcon />
+                  <span className="truncate">{account.displayName}</span>
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Positioner align="end" sideOffset={4} className="z-50">
+                    <Menu.Popup className="min-w-36 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+                      <Menu.Item
+                        className="flex min-h-9 items-center rounded-md px-3 text-sm outline-none hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent"
+                        render={<Link to="/account" />}
+                      >
+                        Settings
+                      </Menu.Item>
+                      <Form action="/account" method="post">
+                        <Menu.Item
+                          className="flex min-h-9 w-full items-center rounded-md px-3 text-left text-sm outline-none hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent"
+                          nativeButton
+                          render={
+                            <button
+                              aria-label="Log Out"
+                              name="intent"
+                              type="submit"
+                              value="logout"
+                            />
+                          }
+                        >
+                          Log Out
+                        </Menu.Item>
+                      </Form>
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.Root>
+            </>
           ) : (
             <Link
               className="inline-flex min-h-10 items-center rounded-sm px-2 text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"

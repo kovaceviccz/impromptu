@@ -4,11 +4,16 @@ set -eu
 deploy_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$deploy_root"
 database_env=$(mktemp)
+database_env_file=$database_env
+if command -v cygpath >/dev/null 2>&1; then
+  export MSYS_NO_PATHCONV=1
+  database_env_file=$(cygpath -m "$database_env")
+fi
 chmod 600 "$database_env"
 for name in POSTGRES_PASSWORD PRODUCTION_DATABASE_PASSWORD STAGING_DATABASE_PASSWORD; do
   printf '%s=%s\n' "$name" "$(openssl rand -hex 24)" >> "$database_env"
 done
-export DATABASE_ENV_FILE="$database_env"
+export DATABASE_ENV_FILE="$database_env_file"
 # CI uses a separate project, volume, and port; cleanup never touches live data.
 export POSTGRES_BIND_PORT=0
 compose() {

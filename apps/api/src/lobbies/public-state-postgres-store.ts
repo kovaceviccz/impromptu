@@ -28,6 +28,14 @@ export function createPostgresPublicLobbyStateStore(
       });
       return row ? toRecord(row) : undefined;
     },
+    async list() {
+      return (await orm.em.fork().find(PublicLobbyStateEntity, {})).map(
+        toRecord,
+      );
+    },
+    async delete(topicId) {
+      await orm.em.fork().nativeDelete(PublicLobbyStateEntity, { topicId });
+    },
     async updateHost(topicId, expectedIdentity, identity) {
       const updated = await orm.em
         .fork()

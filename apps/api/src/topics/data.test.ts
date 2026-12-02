@@ -5,13 +5,14 @@ import { findTopic, topics, topicPresets } from "./data.js";
 import { demoTopicDefinitions } from "./seed-demo.js";
 
 describe("demo topic coverage", () => {
-  it("keeps one or two examples of every category and tag across public and private demos", () => {
+  it("keeps demo topics within category and tag limits", () => {
     const seeded = [...topics, ...demoTopicDefinitions];
     for (const category of topicCategories) {
       const count = seeded.filter(
         (topic) => topic.category === category,
       ).length;
-      expect(count).toBeGreaterThanOrEqual(1);
+      const minimumCount = category === "Miscellaneous" ? 0 : 1;
+      expect(count).toBeGreaterThanOrEqual(minimumCount);
       expect(count).toBeLessThanOrEqual(2);
     }
     for (const tag of lobbyTags) {
@@ -21,14 +22,14 @@ describe("demo topic coverage", () => {
       expect(count).toBeGreaterThanOrEqual(1);
       expect(count).toBeLessThanOrEqual(2);
       expect(
-        topics.some((topic) => topic.tags.some((value) => value === tag)) ||
-          demoTopicDefinitions.some(
-            (topic) =>
-              topic.visibility === "public" &&
-              topic.tags.some((value) => value === tag),
-          ),
+        seeded.some((topic) => topic.tags.some((value) => value === tag)),
       ).toBe(true);
     }
+    expect(
+      demoTopicDefinitions.some(
+        (topic) => topic.name === "Demo: Should AI judge debates?",
+      ),
+    ).toBe(false);
   });
 
   it("preserves the three starter rooms and the full prewritten library", () => {

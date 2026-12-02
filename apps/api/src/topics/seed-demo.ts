@@ -7,19 +7,10 @@ import { hashLobbyCode } from "../lobbies/codes.js";
 import { createPostgresPrivateLobbyStore } from "../lobbies/postgres-store.js";
 import type { PrivateLobbyRecord } from "../lobbies/store.js";
 
-const publicId = "b9f857ae-9aa5-43d8-a285-75f2c8ff3c17";
+const removedPublicDemoId = "b9f857ae-9aa5-43d8-a285-75f2c8ff3c17";
 const privateId = "611d53c8-b130-4cf4-bb73-3b3375101224";
 
 export const demoTopicDefinitions = [
-  {
-    id: publicId,
-    name: "Demo: Should AI judge debates?",
-    side0: "Yes: it can apply rules consistently",
-    side1: "No: human judgment is essential",
-    category: "Miscellaneous",
-    tags: ["Educational", "Competitive"],
-    visibility: "public",
-  },
   {
     id: privateId,
     name: "Demo: Should public transit be free?",
@@ -42,6 +33,18 @@ export async function seedDemoTopics(databaseUrl: string, privateCode: string) {
   try {
     await seedDemoAccounts(orm);
     const store = createPostgresPrivateLobbyStore(orm);
+    const removedPublicDemo = await store.findById(removedPublicDemoId);
+    if (removedPublicDemo) {
+      if (
+        removedPublicDemo.topicId !== removedPublicDemoId ||
+        removedPublicDemo.name !== "Demo: Should AI judge debates?"
+      ) {
+        throw new Error(
+          `Existing lobby ${removedPublicDemoId} does not match the removed demo topic.`,
+        );
+      }
+      await store.delete(removedPublicDemoId);
+    }
     const topics: (PrivateLobbyRecord & { name: string })[] =
       demoTopicDefinitions.map((topic) => ({
         ...topic,

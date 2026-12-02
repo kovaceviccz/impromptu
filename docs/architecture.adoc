@@ -31,6 +31,7 @@ from the shared `PRODUCT` constant.
 apps/api               Fastify API and browser-safe contract export
 apps/api/src/accounts  Account registration, login, and sessions
 apps/api/src/lobbies   Lobby persistence and lifecycle
+apps/api/src/reports   User report intake and moderation
 apps/api/src/migrations  Versioned PostgreSQL migrations for every feature
 apps/web             React Router application and browser tests
 deploy               production and staging containers, configuration, and OpenTofu
@@ -147,6 +148,12 @@ deletes the session. `GET /api/auth/session` reports the current account, or
 none, while account-only endpoints such as `GET /api/account` answer `401`
 without a valid session.
 
+Administrators are configured by email address through `ADMIN_EMAILS`.
+Disabling an account records its disabled timestamp and deletes its sessions;
+disabled accounts cannot create new sessions or use existing ones.
+User-submitted reports are stored with an optional reporter account, and the
+administrator report queue can archive resolved items.
+
 The browser validates forms with the same Zod schemas the API enforces. Field
 errors from the API use one `{ message, fieldErrors }` shape, so client and
 server validation appear beside the same fields. Account-only pages check the
@@ -177,6 +184,10 @@ creator identities are stored in PostgreSQL through MikroORM. Public created
 topics appear beside the starters; private topics require a code and stay out of
 public discovery. Codes are hashed at rest. Created topics and codes do not
 expire automatically. The creator can close a created topic.
+
+Administrators can close active private or public lobbies. Before removing
+participants, the API sends a reliable lobby-closed notification; each browser
+disconnects from LiveKit, clears its remembered room session, and returns home.
 
 LiveKit is authoritative for connected participant presence and display names.
 Leaving disconnects the participant and releases any pending side reservation.

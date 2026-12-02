@@ -36,6 +36,12 @@ export function createPostgresPrivateLobbyStore(
         );
       return entities.map(toRecord);
     },
+    async listAll() {
+      const entities = await orm.em
+        .fork()
+        .find(PrivateLobbyEntity, {}, { orderBy: { createdAt: "DESC" } });
+      return entities.map(toRecord);
+    },
     async hasCreatedName(name) {
       const rows: unknown[] = await orm.em
         .fork()

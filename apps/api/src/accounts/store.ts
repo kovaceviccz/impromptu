@@ -12,6 +12,11 @@ export type NewAccount = {
   passwordHash: string;
 };
 
+export type AdminAccount = {
+  account: Account;
+  disabled: boolean;
+};
+
 export interface AccountStore {
   /** Returns the duplicated fields instead of an account when either is taken. */
   create(
@@ -21,6 +26,11 @@ export interface AccountStore {
   findCredentials(
     identifier: string,
   ): Promise<{ account: Account; passwordHash: string } | undefined>;
+  findLoginCredentials(
+    identifier: string,
+  ): Promise<
+    { account: Account; passwordHash: string; disabled: boolean } | undefined
+  >;
   update(
     accountId: string,
     input: { displayName: string; username: string; email: string },
@@ -34,6 +44,9 @@ export interface AccountStore {
   ): Promise<void>;
   consumeReset(tokenHash: string, passwordHash: string): Promise<boolean>;
   delete(accountId: string): Promise<boolean>;
+  listForAdmin(): Promise<AdminAccount[]>;
+  disable(accountId: string): Promise<boolean>;
+  enable(accountId: string): Promise<boolean>;
   createSession(accountId: string): Promise<{ token: string; expiresAt: Date }>;
   findSessionAccount(token: string): Promise<Account | undefined>;
   deleteSession(token: string): Promise<void>;
@@ -69,7 +82,12 @@ export function newAccount(input: NewAccount) {
 export function createMemoryAccountStore(): AccountStore {
   const accounts = new Map<
     string,
-    { account: Account; usernameKey: string; passwordHash: string }
+    {
+      account: Account;
+      usernameKey: string;
+      passwordHash: string;
+      disabled: boolean;
+    }
   >();
   const resets = new Map<string, { accountId: string; expiresAt: Date }>();
   const sessions = new Map<string, { accountId: string; expiresAt: Date }>();
@@ -94,16 +112,33 @@ export function createMemoryAccountStore(): AccountStore {
         account,
         usernameKey,
         passwordHash: input.passwordHash,
+        disabled: false,
       });
       return { account };
     },
     async findCredentials(identifier) {
       const key = identifier.toLowerCase();
       for (const stored of accounts.values()) {
+        if (
+          !stored.disabled &&
+          (stored.usernameKey === key || stored.account.email === key)
+        ) {
+          return {
+            account: stored.account,
+            passwordHash: stored.passwordHash,
+          };
+        }
+      }
+      return undefined;
+    },
+    async findLoginCredentials(identifier) {
+      const key = identifier.toLowerCase();
+      for (const stored of accounts.values()) {
         if (stored.usernameKey === key || stored.account.email === key) {
           return {
             account: stored.account,
             passwordHash: stored.passwordHash,
+            disabled: stored.disabled,
           };
         }
       }
@@ -156,6 +191,27 @@ export function createMemoryAccountStore(): AccountStore {
       }
       return true;
     },
+    async listForAdmin() {
+      return [...accounts.values()].map(({ account, disabled }) => ({
+        account,
+        disabled,
+      }));
+    },
+    async disable(accountId) {
+      const stored = accounts.get(accountId);
+      if (!stored) return false;
+      accounts.set(accountId, { ...stored, disabled: true });
+      for (const [tokenHash, session] of sessions) {
+        if (session.accountId === accountId) sessions.delete(tokenHash);
+      }
+      return true;
+    },
+    async enable(accountId) {
+      const stored = accounts.get(accountId);
+      if (!stored) return false;
+      accounts.set(accountId, { ...stored, disabled: false });
+      return true;
+    },
     async createSession(accountId) {
       const { token, tokenHash, expiresAt } = issueSessionToken();
       sessions.set(tokenHash, { accountId, expiresAt });
@@ -164,7 +220,8 @@ export function createMemoryAccountStore(): AccountStore {
     async findSessionAccount(token) {
       const session = sessions.get(hashSessionToken(token));
       if (!session || session.expiresAt <= new Date()) return undefined;
-      return accounts.get(session.accountId)?.account;
+      const stored = accounts.get(session.accountId);
+      return stored && !stored.disabled ? stored.account : undefined;
     },
     async deleteSession(token) {
       sessions.delete(hashSessionToken(token));

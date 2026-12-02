@@ -4,6 +4,7 @@ import { healthSchema } from "../health/contract.js";
 import { lobbyStateSchema } from "../lobbies/contract.js";
 
 export { topicPresets, type TopicPreset } from "./data.js";
+export type { TopicPrompt } from "./prompt-store.js";
 
 export const debateSideSchema = z.union([z.literal(0), z.literal(1)]);
 export const debateRoleSchema = z.enum(["debater", "spectator"]);
@@ -18,6 +19,19 @@ export const topicCategories = [
 ] as const;
 export type TopicCategory = (typeof topicCategories)[number];
 export const topicCategorySchema = z.enum(topicCategories);
+export const topicPromptSchema = z.strictObject({
+  id: z
+    .string()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .max(80),
+  title: z.string().trim().min(1).max(120),
+  category: topicCategorySchema,
+  sides: z.tuple([
+    z.string().trim().min(1).max(120),
+    z.string().trim().min(1).max(120),
+  ]),
+});
+export const topicPromptInputSchema = topicPromptSchema.omit({ id: true });
 export const lobbyTags = [
   "Casual",
   "Serious",
@@ -74,6 +88,14 @@ export const publicLobbySchema = z.strictObject({
 });
 
 export const publicLobbiesSchema = z.array(publicLobbySchema);
+
+export const adminLobbySchema = z.strictObject({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  visibility: topicVisibilitySchema,
+  state: lobbyStateSchema,
+  participantCount: z.number().int().nonnegative(),
+});
 
 export const topicParamsSchema = z.strictObject({
   topicId: z.string().min(1),
@@ -385,6 +407,51 @@ export const topicContracts = {
     path: "/api/topics",
     response: topicsSchema,
   },
+  prompts: {
+    method: "GET",
+    path: "/api/prompts",
+    response: z.array(topicPromptSchema),
+  },
+  createPrompt: {
+    method: "POST",
+    path: "/api/admin/prompts",
+    body: topicPromptInputSchema,
+    response: topicPromptSchema,
+    errors: { 401: errorSchema, 403: errorSchema },
+  },
+  updatePrompt: {
+    method: "PATCH",
+    path: "/api/admin/prompts/:promptId",
+    params: z.strictObject({ promptId: z.string().min(1) }),
+    body: topicPromptInputSchema,
+    response: topicPromptSchema,
+    errors: { 401: errorSchema, 403: errorSchema, 404: errorSchema },
+  },
+  deletePrompt: {
+    method: "DELETE",
+    path: "/api/admin/prompts/:promptId",
+    params: z.strictObject({ promptId: z.string().min(1) }),
+    response: healthSchema,
+    errors: { 401: errorSchema, 403: errorSchema, 404: errorSchema },
+  },
+  adminLobbies: {
+    method: "GET",
+    path: "/api/admin/lobbies",
+    response: z.array(adminLobbySchema),
+    errors: { 401: errorSchema, 403: errorSchema },
+  },
+  closeAdminLobby: {
+    method: "POST",
+    path: "/api/admin/lobbies/:lobbyId/close",
+    params: z.strictObject({ lobbyId: z.string().min(1).max(200) }),
+    response: healthSchema,
+    errors: {
+      401: errorSchema,
+      403: errorSchema,
+      404: errorSchema,
+      503: errorSchema,
+    },
+  },
   privateLobbyLookup: {
     method: "POST",
     path: "/api/topics/private/lookup",
@@ -441,6 +508,7 @@ export const topicContracts = {
 
 export type TopicStatus = z.output<typeof topicStatusSchema>;
 export type PublicLobby = z.output<typeof publicLobbySchema>;
+export type AdminLobby = z.output<typeof adminLobbySchema>;
 export type LobbyCreateInput = z.output<typeof lobbyCreateBodySchema>;
 export type LobbyParticipant = z.output<typeof lobbyParticipantSchema>;
 export type JoinInput = z.output<typeof joinBodySchema>;
