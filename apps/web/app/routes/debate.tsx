@@ -93,6 +93,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogTrigger,
   DialogHeader,
   DialogTitle,
@@ -538,10 +539,6 @@ function RoomChat({
   );
   useDataChannel("impromptu.chat", receiveMessage);
 
-  function rememberMessage(message: ChatMessage) {
-    onChatMessage(message);
-  }
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = draft.trim();
@@ -556,7 +553,7 @@ function RoomChat({
         setHasDisplayName(true);
       } else {
         setIsSending(true);
-        rememberMessage(
+        onChatMessage(
           await sendRoomChatMessage({
             lobbyId,
             message: value,
@@ -1210,7 +1207,9 @@ function RoundVotePanel({
               style={{ flexGrow: (voteCounts[index] ?? 0) + 1 }}
               value={String(index)}
             >
-              <span className="min-w-0 leading-tight">{side}</span>
+              <span className="min-w-0 leading-tight [overflow-wrap:anywhere]">
+                {side}
+              </span>
               <span className="shrink-0 tabular-nums">
                 {voteCounts[index]} {voteCounts[index] === 1 ? "vote" : "votes"}
               </span>
@@ -1236,7 +1235,9 @@ function RoundVotePanel({
               key={side}
               style={{ flexGrow: (voteCounts[index] ?? 0) + 1 }}
             >
-              <dt className="min-w-0 leading-tight">{side}</dt>
+              <dt className="min-w-0 leading-tight [overflow-wrap:anywhere]">
+                {side}
+              </dt>
               <dd className="shrink-0 font-medium tabular-nums">
                 {voteCounts[index]} {voteCounts[index] === 1 ? "vote" : "votes"}
               </dd>
@@ -1567,77 +1568,6 @@ function SessionRestorer({ join }: { join: JoinResult }) {
   }, [connection, join.role, join.topicId, room]);
 
   return null;
-}
-
-function RoundSettingsForm({
-  endMode,
-  setEndMode,
-  durationMinutes,
-  setDurationMinutes,
-  onContinue,
-  continueLabel,
-}: {
-  endMode: "manual" | "timer";
-  setEndMode: (mode: "manual" | "timer") => void;
-  durationMinutes: number;
-  setDurationMinutes: (minutes: number) => void;
-  onContinue: () => void;
-  continueLabel: string;
-}) {
-  return (
-    <form
-      className="grid gap-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (
-          endMode === "timer" &&
-          (!Number.isInteger(durationMinutes) ||
-            durationMinutes < 1 ||
-            durationMinutes > 60)
-        )
-          return;
-        onContinue();
-      }}
-    >
-      <div className="grid gap-2">
-        <label htmlFor="round-end-mode">End round by</label>
-        <select
-          id="round-end-mode"
-          className="rounded-md border bg-background p-2"
-          value={endMode}
-          onChange={(event) =>
-            setEndMode(event.target.value === "timer" ? "timer" : "manual")
-          }
-        >
-          <option value="manual">End round button</option>
-          <option value="timer">Timer</option>
-        </select>
-      </div>
-      {endMode === "timer" ? (
-        <div className="grid gap-2">
-          <label htmlFor="round-duration">Round duration in minutes</label>
-          <Input
-            id="round-duration"
-            aria-describedby="round-duration-help"
-            type="number"
-            required
-            min={1}
-            max={60}
-            step={1}
-            value={durationMinutes}
-            onChange={(event) => setDurationMinutes(Number(event.target.value))}
-          />
-          <span
-            id="round-duration-help"
-            className="text-xs text-muted-foreground"
-          >
-            Choose between 1 and 60 minutes.
-          </span>
-        </div>
-      ) : null}
-      <Button type="submit">{continueLabel}</Button>
-    </form>
-  );
 }
 
 export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
@@ -2051,20 +1981,75 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
                         when you start the debate.
                       </DialogDescription>
                     </DialogHeader>
-                    <RoundSettingsForm
-                      endMode={endMode}
-                      setEndMode={setEndMode}
-                      durationMinutes={durationMinutes}
-                      setDurationMinutes={setDurationMinutes}
-                      continueLabel="Done"
-                      onContinue={() => {
+                    <form
+                      className="grid gap-4"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (
+                          endMode === "timer" &&
+                          (!Number.isInteger(durationMinutes) ||
+                            durationMinutes < 1 ||
+                            durationMinutes > 60)
+                        )
+                          return;
                         updateRoomPreferences(join.topicId, {
                           endMode,
                           durationMinutes,
                         });
                         setRoundSettingsOpen(false);
                       }}
-                    />
+                    >
+                      <div className="mt-2 grid gap-3 pb-1">
+                        <div className="grid gap-1.5">
+                          <label htmlFor="round-end-mode">End round by</label>
+                          <select
+                            id="round-end-mode"
+                            className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+                            value={endMode}
+                            onChange={(event) =>
+                              setEndMode(
+                                event.target.value === "timer"
+                                  ? "timer"
+                                  : "manual",
+                              )
+                            }
+                          >
+                            <option value="manual">End round button</option>
+                            <option value="timer">Timer</option>
+                          </select>
+                        </div>
+                        {endMode === "timer" && (
+                          <div className="grid gap-1.5">
+                            <label htmlFor="round-duration">
+                              Round duration in minutes
+                            </label>
+                            <Input
+                              id="round-duration"
+                              aria-describedby="round-duration-help"
+                              type="number"
+                              required
+                              min={1}
+                              max={60}
+                              step={1}
+                              value={durationMinutes}
+                              onChange={(event) =>
+                                setDurationMinutes(Number(event.target.value))
+                              }
+                            />
+                            <span
+                              id="round-duration-help"
+                              className="text-xs text-muted-foreground"
+                            >
+                              Choose between 1 and 60 minutes. The timer starts
+                              with the debate.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <DialogFooter>
+                        <Button type="submit">Done</Button>
+                      </DialogFooter>
+                    </form>
                   </DialogContent>
                 </Dialog>
               </LobbyStatus>
