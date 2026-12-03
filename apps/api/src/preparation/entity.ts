@@ -17,6 +17,7 @@ export const PreparationSchema = new EntitySchema<PreparationEntity>({
       fieldName: "account_id",
       primary: true,
       deleteRule: "cascade",
+      updateRule: "cascade",
     },
     kind: { type: "string", columnType: "text", primary: true },
     revision: { type: "integer" },
