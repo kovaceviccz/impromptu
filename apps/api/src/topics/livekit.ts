@@ -6,12 +6,23 @@ import {
   TokenVerifier,
 } from "livekit-server-sdk";
 
+import {
+  AVATAR_ATTRIBUTE,
+  formatAvatar,
+  parseAvatar,
+  type Avatar,
+} from "../accounts/avatar.js";
+
 export type DebateRole = "debater" | "spectator";
 export type DebateSide = 0 | 1;
 
 const SIDE_ATTRIBUTE = "debate.side";
+// Holds a side only while its debater connects. Once connected, LiveKit's
+// participant list is what keeps the side taken.
+const RESERVATION_MS = 30_000;
 
 export type RoomParticipant = {
+  avatar?: Avatar | null;
   displayName: string;
   identity: string;
   role: DebateRole;
@@ -44,6 +55,7 @@ export type LiveKitGateway = {
     roomName: string;
     sideIndex: DebateSide | null;
     canVote?: boolean;
+    avatar?: Avatar | null;
   }): Promise<string>;
 };
 
@@ -98,6 +110,7 @@ export function createLiveKitGateway(
               ? "debater"
               : "spectator";
           return {
+            avatar: parseAvatar(participant.attributes[AVATAR_ATTRIBUTE]),
             displayName:
               participant.name ||
               (role === "debater" ? "Debater" : "Spectator"),
@@ -141,13 +154,15 @@ export function createLiveKitGateway(
       roomName,
       sideIndex,
       canVote = true,
+      avatar,
     }) {
       const isDebater = role === "debater";
+      const attributes: Record<string, string> = {
+        ...(sideIndex === null ? {} : { [SIDE_ATTRIBUTE]: String(sideIndex) }),
+        ...(avatar ? { [AVATAR_ATTRIBUTE]: formatAvatar(avatar) } : {}),
+      };
       const token = new AccessToken(config.apiKey, config.apiSecret, {
-        attributes:
-          sideIndex === null
-            ? undefined
-            : { [SIDE_ATTRIBUTE]: String(sideIndex) },
+        attributes: Object.keys(attributes).length > 0 ? attributes : undefined,
         identity,
         name: displayName,
         ttl: `${config.tokenTtlSeconds}s`,
@@ -282,6 +297,7 @@ export function createRoleAllocator(
       requestedSide: DebateSide | null,
       replacingIdentity?: string,
       canVote = true,
+      avatar: Avatar | null = null,
     ): Promise<
       | { token: string; sideIndex: DebateSide | null }
       | { unavailable: "full" | "taken" }
@@ -294,6 +310,7 @@ export function createRoleAllocator(
           roomName: `debate-${lobbyId}`,
           sideIndex: null,
           canVote,
+          avatar,
         });
         pending.get(lobbyId)?.delete(identity);
         return { token, sideIndex: null };
@@ -317,7 +334,8 @@ export function createRoleAllocator(
         const previousReservation = reservations.get(identity);
         reservations.set(identity, {
           displayName,
-          expiresAt: Date.now() + tokenTtlSeconds * 1000,
+          expiresAt:
+            Date.now() + Math.min(tokenTtlSeconds * 1000, RESERVATION_MS),
           sideIndex,
         });
         pending.set(lobbyId, reservations);
@@ -329,6 +347,7 @@ export function createRoleAllocator(
             role,
             roomName: `debate-${lobbyId}`,
             sideIndex,
+            avatar,
           });
           return { token, sideIndex };
         } catch (error) {

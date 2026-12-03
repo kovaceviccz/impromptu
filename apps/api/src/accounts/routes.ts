@@ -309,6 +309,32 @@ export const accountRoutes: FastifyPluginAsyncZod<
     },
   );
 
+  app.put(
+    accountContracts.updateAvatar.path,
+    {
+      schema: {
+        body: accountContracts.updateAvatar.body,
+        response: {
+          200: accountContracts.updateAvatar.response,
+          400: accountContracts.updateAvatar.errors[400],
+          401: accountContracts.updateAvatar.errors[401],
+        },
+      },
+    },
+    async (request, reply) => {
+      const account = await currentAccount(request);
+      if (!account) {
+        return reply.code(401).send({ message: "Log in to continue." });
+      }
+      const result = await accounts.updateAvatar(account.id, request.body);
+      if (!result) {
+        reply.clearCookie(SESSION_COOKIE, { path: "/" });
+        return reply.code(401).send({ message: "Log in to continue." });
+      }
+      return result;
+    },
+  );
+
   app.delete(
     accountContracts.deleteAccount.path,
     {

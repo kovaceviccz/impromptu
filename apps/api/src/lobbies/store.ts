@@ -1,5 +1,6 @@
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
+import type { SpeakingTurns } from "../topics/turns.js";
 import type { LobbyTag, TopicCategory } from "../topics/contract.js";
 
 export class DuplicateLobbyCodeError extends Error {}
@@ -16,6 +17,7 @@ export type PrivateLobbyRecord = {
   visibility?: "public" | "private";
   state: LobbyState;
   roundEndsAt?: Date | null;
+  turns?: SpeakingTurns | null;
   voting?: Voting | null;
   codeHash: string | null;
   creatorIdentity: string;
@@ -35,6 +37,7 @@ export interface PrivateLobbyStore {
     state: LobbyState,
     roundEndsAt?: Date | null,
     voting?: Voting | null,
+    turns?: SpeakingTurns | null,
   ): Promise<boolean>;
   delete(id: string): Promise<void>;
   dueRounds(now: Date): Promise<PrivateLobbyRecord[]>;
@@ -93,7 +96,7 @@ export function createMemoryPrivateLobbyStore(
     async findById(id) {
       return lobbies.get(id);
     },
-    async updateState(id, expectedState, state, roundEndsAt, voting) {
+    async updateState(id, expectedState, state, roundEndsAt, voting, turns) {
       const lobby = lobbies.get(id);
       if (!lobby || lobby.state !== expectedState) return false;
       lobbies.set(id, {
@@ -101,6 +104,7 @@ export function createMemoryPrivateLobbyStore(
         state,
         ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
         ...(voting !== undefined ? { voting } : {}),
+        ...(turns !== undefined ? { turns } : {}),
       });
       return true;
     },

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { avatarSchema } from "./avatar.js";
 import { healthSchema } from "../health/contract.js";
 import { errorSchema } from "../topics/contract.js";
 
@@ -61,8 +62,11 @@ export const accountSchema = z.strictObject({
   displayName: displayNameSchema,
   username: z.string().min(1),
   email: z.string().min(1),
+  avatar: avatarSchema.nullable().optional(),
   createdAt: z.iso.datetime(),
 });
+
+export const updateAvatarBodySchema = avatarSchema;
 
 export const accountResponseSchema = z.strictObject({ account: accountSchema });
 
@@ -168,6 +172,13 @@ export const accountContracts = {
       409: formErrorSchema,
     },
   },
+  updateAvatar: {
+    method: "PUT",
+    path: "/api/account/avatar",
+    body: updateAvatarBodySchema,
+    response: accountResponseSchema,
+    errors: { 400: formErrorSchema, 401: errorSchema },
+  },
   deleteAccount: {
     method: "DELETE",
     path: "/api/account",
@@ -181,4 +192,5 @@ export type AccountStatistics = z.output<typeof accountStatisticsSchema>;
 export type RegisterInput = z.output<typeof registerBodySchema>;
 export type LoginInput = z.output<typeof loginBodySchema>;
 export type UpdateAccountInput = z.output<typeof updateAccountBodySchema>;
+export type UpdateAvatarInput = z.output<typeof updateAvatarBodySchema>;
 export type FormError = z.output<typeof formErrorSchema>;

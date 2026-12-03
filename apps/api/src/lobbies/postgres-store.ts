@@ -50,7 +50,7 @@ export function createPostgresPrivateLobbyStore(
       const entity = await orm.em.fork().findOne(PrivateLobbyEntity, { id });
       return entity ? toRecord(entity) : undefined;
     },
-    async updateState(id, expectedState, state, roundEndsAt, voting) {
+    async updateState(id, expectedState, state, roundEndsAt, voting, turns) {
       const updated = await orm.em.fork().nativeUpdate(
         PrivateLobbyEntity,
         { id, state: expectedState },
@@ -58,6 +58,7 @@ export function createPostgresPrivateLobbyStore(
           state,
           ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
           ...(voting !== undefined ? { voting } : {}),
+          ...(turns !== undefined ? { turns } : {}),
         },
       );
       return updated > 0;
@@ -111,6 +112,7 @@ function toRecord(entity: PrivateLobbyEntity): PrivateLobbyRecord {
     visibility: entity.visibility,
     state: entity.state,
     roundEndsAt: entity.roundEndsAt,
+    turns: entity.turns,
     voting: entity.voting,
     codeHash: entity.codeHash,
     creatorIdentity: entity.creatorIdentity,

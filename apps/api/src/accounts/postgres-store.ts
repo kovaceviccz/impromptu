@@ -1,6 +1,7 @@
 import { UniqueConstraintViolationException } from "@mikro-orm/core";
 import type { EntityManager, MikroORM } from "@mikro-orm/postgresql";
 
+import { parseAvatar } from "./avatar.js";
 import type { Account } from "./contract.js";
 import { AccountEntity, AccountSessionEntity } from "./entity.js";
 import {
@@ -17,6 +18,11 @@ function toAccount(entity: AccountEntity): Account {
     displayName: entity.displayName,
     username: entity.username,
     email: entity.email,
+    avatar: parseAvatar(
+      entity.avatarIcon && entity.avatarColor
+        ? `${entity.avatarIcon}:${entity.avatarColor}`
+        : null,
+    ),
     createdAt: entity.createdAt.toISOString(),
   };
 }
@@ -113,6 +119,16 @@ export function createPostgresAccountStore(orm: MikroORM): AccountStore {
           ),
         };
       }
+      return { account: toAccount(entity) };
+    },
+
+    async updateAvatar(accountId, avatar) {
+      const em = orm.em.fork();
+      const entity = await em.findOne(AccountEntity, { id: accountId });
+      if (!entity) return undefined;
+      entity.avatarIcon = avatar.icon;
+      entity.avatarColor = avatar.color;
+      await em.flush();
       return { account: toAccount(entity) };
     },
 

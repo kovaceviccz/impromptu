@@ -1,7 +1,9 @@
 import { z } from "zod";
 
+import { avatarSchema } from "../accounts/avatar.js";
 import { healthSchema } from "../health/contract.js";
 import { lobbyStateSchema } from "../lobbies/contract.js";
+import { speakingTurnsSchema } from "./turns.js";
 
 export { topicPresets, type TopicPreset } from "./data.js";
 
@@ -182,6 +184,7 @@ export const joinResultSchema = z.strictObject({
   sideIndex: debateSideSchema.nullable(),
   isCreator: z.boolean(),
   hostIdentity: z.string().min(1).nullable(),
+  avatar: avatarSchema.nullable().optional(),
   joinCode: z.string().min(1).optional(),
   livekitUrl: z.string().min(1),
   token: z.string().min(1),
@@ -215,7 +218,21 @@ export const chatMessageSchema = z.strictObject({
   message: z.string().min(1).max(500),
   senderIdentity: z.string().min(1),
   senderName: z.string().min(1),
+  senderAvatar: avatarSchema.nullable().optional(),
   timestamp: z.number().int().nonnegative(),
+});
+
+export const reactionEmojis = ["👏", "🔥", "😂", "🤔"] as const;
+export type ReactionEmoji = (typeof reactionEmojis)[number];
+
+export const sendReactionBodySchema = roomParticipantsRequestSchema.extend({
+  emoji: z.enum(reactionEmojis),
+});
+
+export const reactionSchema = z.strictObject({
+  id: z.string().uuid(),
+  emoji: z.enum(reactionEmojis),
+  senderIdentity: z.string().min(1),
 });
 
 export const chatModerationErrorSchema = z.strictObject({
@@ -226,6 +243,7 @@ export const chatModerationErrorSchema = z.strictObject({
 
 export const startDebateBodySchema = z.strictObject({
   durationSeconds: z.number().int().min(60).max(3600).optional(),
+  turnSeconds: speakingTurnsSchema.shape.turnSeconds.optional(),
   lobbyId: z.string().min(1),
   token: z.string().min(1),
 });
@@ -257,6 +275,8 @@ export const votingSummarySchema = z.strictObject({
 export const roomParticipantsResultSchema = z.strictObject({
   ...votingSummarySchema.partial().shape,
   roundEndsAt: z.string().nullable().optional(),
+  turns: speakingTurnsSchema.nullable().optional(),
+  serverTime: z.number().int().nonnegative().optional(),
   hostIdentity: z.string().nullable(),
   state: lobbyStateSchema,
   participants: z.array(
@@ -380,6 +400,20 @@ export const topicContracts = {
       503: errorSchema,
     },
   },
+  sendReaction: {
+    method: "POST",
+    path: "/api/topics/:topicId/reaction",
+    params: topicParamsSchema,
+    body: sendReactionBodySchema,
+    response: reactionSchema,
+    errors: {
+      401: errorSchema,
+      403: errorSchema,
+      404: errorSchema,
+      429: errorSchema,
+      503: errorSchema,
+    },
+  },
   topics: {
     method: "GET",
     path: "/api/topics",
@@ -451,4 +485,5 @@ export type JoinByCodeInput = z.output<typeof joinCodeBodySchema>;
 export type JoinResult = z.output<typeof joinResultSchema>;
 export type SideUnavailableError = z.output<typeof sideUnavailableErrorSchema>;
 export type ChatMessage = z.output<typeof chatMessageSchema>;
+export type Reaction = z.output<typeof reactionSchema>;
 export type SendChatMessageInput = z.output<typeof sendChatMessageBodySchema>;

@@ -38,7 +38,14 @@ export function createPostgresPublicLobbyStateStore(
         );
       return updated > 0;
     },
-    async updateState(topicId, expectedState, state, roundEndsAt, voting) {
+    async updateState(
+      topicId,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      turns,
+    ) {
       const updated = await orm.em.fork().nativeUpdate(
         PublicLobbyStateEntity,
         { topicId, state: expectedState },
@@ -46,6 +53,7 @@ export function createPostgresPublicLobbyStateStore(
           state,
           ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
           ...(voting !== undefined ? { voting } : {}),
+          ...(turns !== undefined ? { turns } : {}),
         },
       );
       return updated > 0;
@@ -90,6 +98,7 @@ function toRecord(entity: PublicLobbyStateEntity): PublicLobbyState {
     hostIdentity: entity.hostIdentity,
     state: entity.state,
     roundEndsAt: entity.roundEndsAt,
+    turns: entity.turns,
     voting: entity.voting,
   };
 }

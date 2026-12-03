@@ -3,6 +3,7 @@ import { EntitySchema } from "@mikro-orm/core";
 
 import type { LobbyTag, TopicCategory } from "../topics/contract.js";
 import type { LobbyState } from "./contract.js";
+import type { SpeakingTurns } from "../topics/turns.js";
 
 export class PrivateLobbyEntity {
   id!: string;
@@ -15,6 +16,7 @@ export class PrivateLobbyEntity {
   visibility!: "public" | "private";
   state!: LobbyState;
   roundEndsAt!: Date | null;
+  turns!: SpeakingTurns | null;
   voting!: Voting | null;
   codeHash!: string | null;
   creatorIdentity!: string;
@@ -93,6 +95,7 @@ export const PrivateLobbySchema = new EntitySchema<PrivateLobbyEntity>({
     visibility: { type: "string", columnType: "text", defaultRaw: "'private'" },
     voting: { type: "json", columnType: "jsonb", nullable: true },
     roundEndsAt: { type: Date, fieldName: "round_ends_at", nullable: true },
+    turns: { type: "json", columnType: "jsonb", nullable: true },
     state: {
       type: "string",
       columnType: "text",
