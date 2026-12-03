@@ -56,6 +56,7 @@ import {
   redirect,
 } from "react-router";
 
+import { PrepareNextRound } from "~/components/prepare-next-round";
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Badge } from "~/components/ui/badge";
 import { Bubble, BubbleContent } from "~/components/ui/bubble";
@@ -100,6 +101,7 @@ import {
   ApiError,
   closeLobby,
   endRound,
+  prepareNextRound as prepareNextRoundRequest,
   submitVote,
   getRoomParticipants,
   joinTopic,
@@ -490,6 +492,8 @@ function DebateVideos({ join }: { join: JoinResult }) {
 }
 
 function RoomChat({
+  chatMessages,
+  onChatMessage,
   canSend,
   initialDisplayName,
   lobbyId,
@@ -497,6 +501,8 @@ function RoomChat({
   token,
   topicId,
 }: {
+  chatMessages: ChatMessage[];
+  onChatMessage: (message: ChatMessage) => void;
   canSend: boolean;
   initialDisplayName?: string;
   lobbyId: string;
@@ -505,7 +511,6 @@ function RoomChat({
   topicId: string;
 }) {
   const room = useRoomContext();
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string>();
@@ -515,29 +520,24 @@ function RoomChat({
   );
   const [isNaming, setIsNaming] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const receiveMessage = useCallback((data: { payload: Uint8Array }) => {
-    let decoded: unknown;
-    try {
-      decoded = JSON.parse(new TextDecoder().decode(data.payload));
-    } catch {
-      return;
-    }
-    const result = chatMessageSchema.safeParse(decoded);
-    if (!result.success) return;
-    setChatMessages((current) =>
-      current.some((message) => message.id === result.data.id)
-        ? current
-        : [...current, result.data],
-    );
-  }, []);
+  const receiveMessage = useCallback(
+    (data: { payload: Uint8Array }) => {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(new TextDecoder().decode(data.payload));
+      } catch {
+        return;
+      }
+      const result = chatMessageSchema.safeParse(decoded);
+      if (!result.success) return;
+      onChatMessage(result.data);
+    },
+    [onChatMessage],
+  );
   useDataChannel("impromptu.chat", receiveMessage);
 
   function rememberMessage(message: ChatMessage) {
-    setChatMessages((current) =>
-      current.some((item) => item.id === message.id)
-        ? current
-        : [...current, message],
-    );
+    onChatMessage(message);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -736,6 +736,7 @@ function ParticipantStatus({
 }) {
   const { topicId, lobbyId, token } = join;
   const connection = useConnectionState();
+  const room = useRoomContext();
   const [error, setError] = useState<string>();
   const requestId = useRef(0);
   const connectedOnce = useRef(false);
@@ -774,6 +775,14 @@ function ParticipantStatus({
       requestId.current += 1;
     };
   }, [connection, refresh]);
+  useEffect(() => {
+    // Metadata is a notification, not authoritative state. A delayed broadcast
+    // must never move a newer round back to an earlier phase.
+    room.on(RoomEvent.RoomMetadataChanged, refresh);
+    return () => {
+      room.off(RoomEvent.RoomMetadataChanged, refresh);
+    };
+  }, [refresh, room]);
   if (!error) return null;
   return (
     <Alert className="col-span-full" variant="destructive">
@@ -788,38 +797,18 @@ function ParticipantStatus({
 function LobbyStatus({
   join,
   onStart,
-  onStateChange,
   starting,
 }: {
   join: JoinResult;
   onStart: () => void;
-  onStateChange: (state: LobbyState) => void;
   starting: boolean;
 }) {
   const participants = useRoomParticipants(join);
-  const room = useRoomContext();
   const debaterCount = assignDebaters(participants, join).size;
   const hasSpectator = participants.some(
     (participant) => !publishes(participant, join),
   );
   const isLobbyHost = join.hostIdentity === join.participantIdentity;
-
-  useEffect(() => {
-    function updateState(metadata: string) {
-      if (
-        metadata === "DEBATE_IN_PROGRESS" ||
-        metadata === "VOTING" ||
-        metadata === "ENDED" ||
-        metadata === "WAITING"
-      ) {
-        onStateChange(metadata);
-      }
-    }
-    room.on(RoomEvent.RoomMetadataChanged, updateState);
-    return () => {
-      room.off(RoomEvent.RoomMetadataChanged, updateState);
-    };
-  }, [onStateChange, room]);
 
   if (join.state === "DEBATE_IN_PROGRESS") {
     return (
@@ -1082,35 +1071,31 @@ function ParticipantRoster({
 
 type AudienceTab = "vote" | "participants";
 
-function AudiencePanel({
-  activeTab,
+function RoundVotePanel({
   canVote,
   voting,
   votingClosed,
   onVote,
   join,
-  onChangeRole,
-  onPrivateLobbyNotFound,
-  onTabChange: setActiveTab,
 }: {
-  activeTab: AudienceTab;
   canVote: boolean;
   voting: VotingStatus;
   votingClosed: boolean;
   onVote: (status: VotingStatus) => void;
   join: JoinResult;
-  onChangeRole: ChangeRole;
-  onPrivateLobbyNotFound: (cause: unknown) => boolean;
-  onTabChange: (tab: AudienceTab) => void;
 }) {
-  const { participantIdentity, sides } = join;
-  const participants = useRoomParticipants(join);
+  const { sides } = join;
   const [isVoting, setIsVoting] = useState(false);
   const votePending = useRef(false);
   const [voteFeedback, setVoteFeedback] = useState<string>();
   const [error, setError] = useState<string>();
-  const debaterCount = assignDebaters(participants, join).size;
-  const spectators = participants.filter((p) => !publishes(p, join));
+  const voteSequence = useRef(0);
+  useEffect(
+    () => () => {
+      voteSequence.current += 1;
+    },
+    [],
+  );
   const rawVote = voting.selectedVote;
   const selectedVote =
     canVote && (rawVote === "0" || rawVote === "1") ? rawVote : undefined;
@@ -1128,6 +1113,7 @@ function AudiencePanel({
     )
       return;
     const choice = value[0] === "0" || value[0] === "1" ? value[0] : null;
+    const sequence = ++voteSequence.current;
     votePending.current = true;
     setVoteFeedback(undefined);
 
@@ -1140,17 +1126,178 @@ function AudiencePanel({
         roundId: voting.roundId,
         choice,
       });
+      if (sequence !== voteSequence.current) return;
       onVote(result);
       setVoteFeedback(
         choice === null ? "Your vote was removed." : "Your vote was received.",
       );
     } catch {
-      setError("Your vote could not be recorded.");
+      if (sequence === voteSequence.current)
+        setError("Your vote could not be recorded.");
     } finally {
-      votePending.current = false;
-      setIsVoting(false);
+      if (sequence === voteSequence.current) {
+        votePending.current = false;
+        setIsVoting(false);
+      }
     }
   }
+
+  return (
+    <section className="grid gap-3">
+      <div>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-editorial text-lg font-semibold">
+            Audience vote
+          </h2>
+          {votingClosed ? (
+            <span className="text-sm text-muted-foreground">
+              Voting is closed
+            </span>
+          ) : join.state === "VOTING" && voting.votingEndsAt ? (
+            <RoundCountdown
+              endsAt={voting.votingEndsAt}
+              label="Voting time remaining"
+            />
+          ) : null}
+        </div>
+        <p className="text-sm text-muted-foreground">
+          {votingClosed
+            ? "Voting has ended. Results are final."
+            : canVote
+              ? "Vote for the debater who presented the stronger argument. Tap again to undo."
+              : "Audience votes appear here as spectators choose the stronger argument."}
+        </p>
+      </div>
+      {votingClosed && voting.results ? (
+        <section
+          aria-label="Round results"
+          className="grid gap-3 rounded-lg border p-3"
+        >
+          <h3 className="font-editorial text-lg font-semibold">
+            Round results
+          </h3>
+          <output className="font-medium" aria-live="polite">
+            {voting.results.winningSide === null
+              ? "The round is a tie."
+              : `${voting.results.debaters[voting.results.winningSide].name} wins the round.`}
+          </output>
+          <dl className="grid gap-2">
+            {voting.results.debaters.map((debater, index) => (
+              <div
+                className="flex items-center justify-between gap-3"
+                key={index}
+              >
+                <dt>
+                  <span className="font-medium">{debater.name}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {sides[index]}
+                  </span>
+                </dt>
+                <dd className="tabular-nums">
+                  {debater.votes} {debater.votes === 1 ? "vote" : "votes"}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : canVote ? (
+        <ToggleGroup
+          className="flex w-full gap-2"
+          disabled={isVoting || votingClosed || !voting.votingEndsAt}
+          value={selectedVote ? [selectedVote] : []}
+          onValueChange={(value) => void vote(value)}
+        >
+          {sides.map((side, index) => (
+            <ToggleGroupItem
+              className={voteSurface + " " + voteSurfaceColors[index]}
+              key={side}
+              style={{ flexGrow: (voteCounts[index] ?? 0) + 1 }}
+              value={String(index)}
+            >
+              <span className="min-w-0 leading-tight">{side}</span>
+              <span className="shrink-0 tabular-nums">
+                {voteCounts[index]} {voteCounts[index] === 1 ? "vote" : "votes"}
+              </span>
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      ) : (
+        <dl
+          className="flex w-full gap-2 text-sm"
+          title={
+            join.role === "debater"
+              ? "Only spectators can vote."
+              : votingClosed
+                ? "Voting is closed"
+                : join.state === "VOTING"
+                  ? "You are not eligible to vote this round."
+                  : "Voting opens when the round ends."
+          }
+        >
+          {sides.map((side, index) => (
+            <div
+              className={voteSurface + " " + voteSurfaceColors[index]}
+              key={side}
+              style={{ flexGrow: (voteCounts[index] ?? 0) + 1 }}
+            >
+              <dt className="min-w-0 leading-tight">{side}</dt>
+              <dd className="shrink-0 font-medium tabular-nums">
+                {voteCounts[index]} {voteCounts[index] === 1 ? "vote" : "votes"}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {votingClosed && !voting.results ? (
+        <output aria-live="polite">Loading round results…</output>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        {voteTotal}
+        {voteTotal === 1 ? " spectator vote" : " spectator votes"}
+      </p>
+      {(isVoting || voteFeedback) && (
+        <output aria-live="polite">
+          {isVoting ? "Submitting vote…" : voteFeedback}
+        </output>
+      )}
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+    </section>
+  );
+}
+
+function AudiencePanel({
+  chatMessages,
+  onChatMessage,
+  activeTab,
+  canVote,
+  voting,
+  votingClosed,
+  onVote,
+  join,
+  onChangeRole,
+  onPrivateLobbyNotFound,
+  onTabChange: setActiveTab,
+}: {
+  chatMessages: ChatMessage[];
+  onChatMessage: (message: ChatMessage) => void;
+  activeTab: AudienceTab;
+  canVote: boolean;
+  voting: VotingStatus;
+  votingClosed: boolean;
+  onVote: (status: VotingStatus) => void;
+  join: JoinResult;
+  onChangeRole: ChangeRole;
+  onPrivateLobbyNotFound: (cause: unknown) => boolean;
+  onTabChange: (tab: AudienceTab) => void;
+}) {
+  const { participantIdentity } = join;
+  const participants = useRoomParticipants(join);
+  const debaterCount = assignDebaters(participants, join).size;
+  const spectators = participants.filter((p) => !publishes(p, join));
 
   return (
     <aside className="flex min-h-0 flex-col bg-background">
@@ -1244,134 +1391,19 @@ function AudiencePanel({
             onPrivateLobbyNotFound={onPrivateLobbyNotFound}
           />
         ) : (
-          <section className="grid gap-3">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="font-editorial text-lg font-semibold">
-                  Audience vote
-                </h2>
-                {votingClosed ? (
-                  <span className="text-sm text-muted-foreground">
-                    Voting is closed
-                  </span>
-                ) : join.state === "VOTING" && voting.votingEndsAt ? (
-                  <RoundCountdown
-                    endsAt={voting.votingEndsAt}
-                    label="Voting time remaining"
-                  />
-                ) : null}
-              </div>
-              <p className="text-sm text-muted-foreground">
-                {votingClosed
-                  ? "Voting has ended. Results are final."
-                  : canVote
-                    ? "Vote for the debater who presented the stronger argument. Tap again to undo."
-                    : "Audience votes appear here as spectators choose the stronger argument."}
-              </p>
-            </div>
-            {votingClosed && voting.results ? (
-              <section
-                aria-label="Round results"
-                className="grid gap-3 rounded-lg border p-3"
-              >
-                <h3 className="font-editorial text-lg font-semibold">
-                  Round results
-                </h3>
-                <output className="font-medium" aria-live="polite">
-                  {voting.results.winningSide === null
-                    ? "The round is a tie."
-                    : `${voting.results.debaters[voting.results.winningSide].name} wins the round.`}
-                </output>
-                <dl className="grid gap-2">
-                  {voting.results.debaters.map((debater, index) => (
-                    <div
-                      className="flex items-center justify-between gap-3"
-                      key={index}
-                    >
-                      <dt>
-                        <span className="font-medium">{debater.name}</span>
-                        <span className="block text-xs text-muted-foreground">
-                          {sides[index]}
-                        </span>
-                      </dt>
-                      <dd className="tabular-nums">
-                        {debater.votes} {debater.votes === 1 ? "vote" : "votes"}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            ) : canVote ? (
-              <ToggleGroup
-                className="flex w-full gap-2"
-                disabled={isVoting || votingClosed || !voting.votingEndsAt}
-                value={selectedVote ? [selectedVote] : []}
-                onValueChange={(value) => void vote(value)}
-              >
-                {sides.map((side, index) => (
-                  <ToggleGroupItem
-                    className={voteSurface + " " + voteSurfaceColors[index]}
-                    key={side}
-                    style={{ flexGrow: (voteCounts[index] ?? 0) + 1 }}
-                    value={String(index)}
-                  >
-                    <span className="min-w-0 leading-tight">{side}</span>
-                    <span className="shrink-0 tabular-nums">
-                      {voteCounts[index]}{" "}
-                      {voteCounts[index] === 1 ? "vote" : "votes"}
-                    </span>
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-            ) : (
-              <dl
-                className="flex w-full gap-2 text-sm"
-                title={
-                  join.role === "debater"
-                    ? "Only spectators can vote."
-                    : votingClosed
-                      ? "Voting is closed"
-                      : join.state === "VOTING"
-                        ? "You are not eligible to vote this round."
-                        : "Voting opens when the round ends."
-                }
-              >
-                {sides.map((side, index) => (
-                  <div
-                    className={voteSurface + " " + voteSurfaceColors[index]}
-                    key={side}
-                    style={{ flexGrow: (voteCounts[index] ?? 0) + 1 }}
-                  >
-                    <dt className="min-w-0 leading-tight">{side}</dt>
-                    <dd className="shrink-0 font-medium tabular-nums">
-                      {voteCounts[index]}{" "}
-                      {voteCounts[index] === 1 ? "vote" : "votes"}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-            {votingClosed && !voting.results ? (
-              <output aria-live="polite">Loading round results…</output>
-            ) : null}
-            <p className="text-xs text-muted-foreground">
-              {voteTotal}
-              {voteTotal === 1 ? " spectator vote" : " spectator votes"}
-            </p>
-            {(isVoting || voteFeedback) && (
-              <output aria-live="polite">
-                {isVoting ? "Submitting vote…" : voteFeedback}
-              </output>
-            )}
-            {error ? (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            ) : null}
-          </section>
+          <RoundVotePanel
+            key={`${voting.roundId ?? "initial"}:${join.state}`}
+            canVote={canVote}
+            voting={voting}
+            votingClosed={votingClosed}
+            onVote={onVote}
+            join={join}
+          />
         )}
       </div>
       <RoomChat
+        chatMessages={chatMessages}
+        onChatMessage={onChatMessage}
         canSend={join.role === "spectator"}
         initialDisplayName={
           roomPreferences(join.topicId).displayName ??
@@ -1537,8 +1569,86 @@ function SessionRestorer({ join }: { join: JoinResult }) {
   return null;
 }
 
+function RoundSettingsForm({
+  endMode,
+  setEndMode,
+  durationMinutes,
+  setDurationMinutes,
+  onContinue,
+  continueLabel,
+}: {
+  endMode: "manual" | "timer";
+  setEndMode: (mode: "manual" | "timer") => void;
+  durationMinutes: number;
+  setDurationMinutes: (minutes: number) => void;
+  onContinue: () => void;
+  continueLabel: string;
+}) {
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (
+          endMode === "timer" &&
+          (!Number.isInteger(durationMinutes) ||
+            durationMinutes < 1 ||
+            durationMinutes > 60)
+        )
+          return;
+        onContinue();
+      }}
+    >
+      <label className="grid gap-2">
+        End round by
+        <select
+          className="rounded-md border bg-background p-2"
+          value={endMode}
+          onChange={(event) =>
+            setEndMode(event.target.value === "timer" ? "timer" : "manual")
+          }
+        >
+          <option value="manual">End round button</option>
+          <option value="timer">Timer</option>
+        </select>
+      </label>
+      {endMode === "timer" ? (
+        <div className="grid gap-2">
+          <label htmlFor="round-duration">Round duration in minutes</label>
+          <Input
+            id="round-duration"
+            aria-describedby="round-duration-help"
+            type="number"
+            required
+            min={1}
+            max={60}
+            step={1}
+            value={durationMinutes}
+            onChange={(event) => setDurationMinutes(Number(event.target.value))}
+          />
+          <span
+            id="round-duration-help"
+            className="text-xs text-muted-foreground"
+          >
+            Choose between 1 and 60 minutes.
+          </span>
+        </div>
+      ) : null}
+      <Button type="submit">{continueLabel}</Button>
+    </form>
+  );
+}
+
 export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   const [join, setJoin] = useState(initialJoin);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const rememberChatMessage = useCallback((message: ChatMessage) => {
+    setChatMessages((current) =>
+      current.some((item) => item.id === message.id)
+        ? current
+        : [...current, message],
+    );
+  }, []);
   const navigate = useNavigate();
   const [roomError, setRoomError] = useState<string>();
   const [leaving, setLeaving] = useState(false);
@@ -1549,11 +1659,25 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   const [mediaPermissionFailed, setMediaPermissionFailed] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const [startingDebate, setStartingDebate] = useState(false);
-  const [roundConfigured, setRoundConfigured] = useState(false);
-  const [endMode, setEndMode] = useState("manual");
-  const [durationMinutes, setDurationMinutes] = useState(5);
+  const [roundConfigured, setRoundConfigured] = useState(
+    initialJoin.state !== "WAITING",
+  );
+  const [editingSettings, setEditingSettings] = useState(false);
+  const [endMode, setEndMode] = useState(
+    () => roomPreferences(initialJoin.topicId).endMode ?? "manual",
+  );
+  const [durationMinutes, setDurationMinutes] = useState(
+    () => roomPreferences(initialJoin.topicId).durationMinutes ?? 5,
+  );
+  const [preparingRound, setPreparingRound] = useState(false);
+  const [prepareRetry, setPrepareRetry] = useState<string | null>(null);
+  const preparePending = useRef(false);
   const [roundEndsAt, setRoundEndsAt] = useState<string | null>();
   const [voting, setVoting] = useState<VotingStatus>({});
+  const currentRound = useRef({ id: voting.roundId, state: join.state });
+  useEffect(() => {
+    currentRound.current = { id: voting.roundId, state: join.state };
+  }, [voting.roundId, join.state]);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!voting.votingEndsAt) return undefined;
@@ -1589,7 +1713,12 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
         lobbyId: join.lobbyId,
         token: join.token,
       });
-      updateLobbyState(result.state);
+      if (
+        currentRound.current.id === voting.roundId &&
+        currentRound.current.state === "DEBATE_IN_PROGRESS"
+      ) {
+        updateLobbyState(result.state);
+      }
     } catch (cause) {
       if (!onPrivateLobbyNotFound(cause))
         setRoomError(
@@ -1646,10 +1775,64 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
         ...current,
         hostIdentity: status.hostIdentity,
         state: status.state,
+        ...(status.voteEligible !== undefined
+          ? { voteEligible: status.voteEligible }
+          : {}),
       }));
     },
     [],
   );
+
+  async function prepareRound() {
+    const targetRoundId = prepareRetry ?? voting.roundId;
+    if (preparePending.current || !targetRoundId) return;
+    preparePending.current = true;
+    setPreparingRound(true);
+    setRoomError(undefined);
+    try {
+      await prepareNextRoundRequest(join.topicId, {
+        lobbyId: join.lobbyId,
+        token: join.token,
+        roundId: targetRoundId,
+      });
+      setPrepareRetry(null);
+      if (
+        currentRound.current.id === targetRoundId &&
+        (currentRound.current.state === "ENDED" ||
+          currentRound.current.state === "WAITING")
+      ) {
+        setRoundConfigured(true);
+        setRoundEndsAt(null);
+        setVoting({
+          roundId: targetRoundId,
+          votingEndsAt: null,
+          voteCounts: [0, 0],
+          selectedVote: null,
+          results: null,
+          voteEligible: false,
+        });
+        setJoin((current) => ({
+          ...current,
+          state: "WAITING",
+          voteEligible: undefined,
+        }));
+        updateRoomPreferences(join.topicId, { vote: undefined });
+      }
+    } catch (cause) {
+      if (onPrivateLobbyNotFound(cause)) return;
+      if (currentRound.current.id !== targetRoundId) return;
+      if (cause instanceof ApiError && cause.status === 503)
+        setPrepareRetry(targetRoundId);
+      setRoomError(
+        cause instanceof Error
+          ? cause.message
+          : "The next round could not be prepared. Try again.",
+      );
+    } finally {
+      preparePending.current = false;
+      setPreparingRound(false);
+    }
+  }
 
   async function startDebate() {
     if (startPending.current) return;
@@ -1662,6 +1845,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       setRoomError("Choose a whole number of minutes between 1 and 60.");
       return;
     }
+    const requestedRoundId = voting.roundId ?? null;
     startPending.current = true;
     setStartingDebate(true);
     setRoomError(undefined);
@@ -1672,8 +1856,14 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
           : {}),
         lobbyId: join.lobbyId,
         token: join.token,
+        roundId: requestedRoundId,
       });
-      updateLobbyState(result.state);
+      if (
+        (currentRound.current.id ?? null) === requestedRoundId &&
+        currentRound.current.state === "WAITING"
+      ) {
+        updateLobbyState(result.state);
+      }
     } catch (cause) {
       if (onPrivateLobbyNotFound(cause)) return;
       setRoomError(
@@ -1741,59 +1931,20 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
                 starts when you start the debate.
               </DialogDescription>
             </DialogHeader>
-            <form
-              className="grid gap-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (
-                  endMode === "timer" &&
-                  (!Number.isInteger(durationMinutes) ||
-                    durationMinutes < 1 ||
-                    durationMinutes > 60)
-                )
-                  return;
+            <RoundSettingsForm
+              endMode={endMode}
+              setEndMode={setEndMode}
+              durationMinutes={durationMinutes}
+              setDurationMinutes={setDurationMinutes}
+              continueLabel="Continue to lobby"
+              onContinue={() => {
+                updateRoomPreferences(join.topicId, {
+                  endMode,
+                  durationMinutes,
+                });
                 setRoundConfigured(true);
               }}
-            >
-              <label className="grid gap-2">
-                End round by
-                <select
-                  className="rounded-md border bg-background p-2"
-                  value={endMode}
-                  onChange={(event) => setEndMode(event.target.value)}
-                >
-                  <option value="manual">End round button</option>
-                  <option value="timer">Timer</option>
-                </select>
-              </label>
-              {endMode === "timer" ? (
-                <div className="grid gap-2">
-                  <label htmlFor="round-duration">
-                    Round duration in minutes
-                  </label>
-                  <Input
-                    id="round-duration"
-                    aria-describedby="round-duration-help"
-                    type="number"
-                    required
-                    min={1}
-                    max={60}
-                    step={1}
-                    value={durationMinutes}
-                    onChange={(event) =>
-                      setDurationMinutes(Number(event.target.value))
-                    }
-                  />
-                  <span
-                    id="round-duration-help"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Choose between 1 and 60 minutes.
-                  </span>
-                </div>
-              ) : null}
-              <Button type="submit">Continue to lobby</Button>
-            </form>
+            />
           </DialogContent>
         </Dialog>
       </main>
@@ -1862,7 +2013,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               join.hostIdentity === join.participantIdentity &&
               roundEndsAt === null ? (
                 <Button
-                  disabled={endingRound}
+                  disabled={endingRound || !voting.roundId}
                   type="button"
                   onClick={() => void endActiveRound()}
                 >
@@ -1881,7 +2032,6 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               <LobbyStatus
                 join={join}
                 onStart={() => void startDebate()}
-                onStateChange={updateLobbyState}
                 starting={startingDebate}
               />
             </div>
@@ -1920,6 +2070,60 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               onPrivateLobbyNotFound={onPrivateLobbyNotFound}
             />
           </div>
+          {join.state === "ENDED" ||
+          (prepareRetry &&
+            voting.roundId === prepareRetry &&
+            join.state === "WAITING") ? (
+            <PrepareNextRound
+              isHost={join.hostIdentity === join.participantIdentity}
+              pending={preparingRound}
+              ready={!!voting.roundId}
+              retry={!!prepareRetry}
+              onPrepare={() => void prepareRound()}
+            />
+          ) : null}
+          {join.state === "WAITING" &&
+          join.hostIdentity === join.participantIdentity ? (
+            <div className="col-span-full flex items-center gap-3 text-sm">
+              <span>
+                {endMode === "timer"
+                  ? `${durationMinutes} minute timer`
+                  : "Manual ending"}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditingSettings(true)}
+              >
+                Round settings
+              </Button>
+              <Dialog open={editingSettings} onOpenChange={setEditingSettings}>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Round settings</DialogTitle>
+                    <DialogDescription>
+                      These settings carry over to the next round. The timer
+                      starts when the debate starts.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <RoundSettingsForm
+                    endMode={endMode}
+                    setEndMode={setEndMode}
+                    durationMinutes={durationMinutes}
+                    setDurationMinutes={setDurationMinutes}
+                    continueLabel="Save settings"
+                    onContinue={() => {
+                      updateRoomPreferences(join.topicId, {
+                        endMode,
+                        durationMinutes,
+                      });
+                      setEditingSettings(false);
+                    }}
+                  />
+                </DialogContent>
+              </Dialog>
+            </div>
+          ) : null}
           <ParticipantStatus
             join={join}
             onPrivateLobbyNotFound={onPrivateLobbyNotFound}
@@ -1935,6 +2139,8 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
         <div className="grid min-h-0 grid-rows-[minmax(12rem,36svh)_minmax(0,1fr)] lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)] lg:grid-rows-1">
           <DebateVideos join={join} />
           <AudiencePanel
+            chatMessages={chatMessages}
+            onChatMessage={rememberChatMessage}
             voting={voting}
             votingClosed={votingClosed}
             onVote={setVoting}

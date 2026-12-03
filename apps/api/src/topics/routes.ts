@@ -97,10 +97,16 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       ? options.privateLobbies.findById(id)
       : Promise.resolve(undefined);
   }
-  async function resolveTopic(id: string): Promise<ResolvedTopic | undefined> {
+  async function resolveTopic(
+    id: string,
+    reopen = true,
+  ): Promise<ResolvedTopic | undefined> {
+    const refresh = reopen
+      ? refreshPublicTopic
+      : async (topic: ResolvedTopic) => topic;
     const starter = findTopic(id);
     if (starter)
-      return refreshPublicTopic({
+      return refresh({
         id: starter.id,
         title: starter.title,
         sides: [starter.sides[0], starter.sides[1]],
@@ -115,7 +121,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       (record.expiresAt && record.expiresAt <= new Date())
     )
       return undefined;
-    return refreshPublicTopic({
+    return refresh({
       id,
       title: record.name,
       sides: [record.side0, record.side1],
@@ -137,12 +143,26 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       lobby.state !== "ENDED"
     )
       return topic;
-    if ((await allocation.status(topic.id)).debaterCount !== 0) return topic;
+    if (
+      (await options.livekit.listParticipants(`debate-${topic.id}`)).length !==
+      0
+    )
+      return topic;
     const store = topic.record
       ? options.privateLobbies
       : options.publicLobbyState;
     // Preserve the last results until a new round starts.
-    if (!(await store.updateState(topic.id, "ENDED", "WAITING", null))) {
+    if (
+      !(await store.updateState(
+        topic.id,
+        "ENDED",
+        "WAITING",
+        null,
+        undefined,
+        undefined,
+        lobby.roundId ?? null,
+      ))
+    ) {
       const latest = topic.record ? await findLobby(topic.id) : undefined;
       return latest ? { ...topic, record: latest } : topic;
     }
@@ -492,6 +512,110 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   );
 
   app.post(
+    topicContracts.prepareNextRound.path,
+    {
+      schema: {
+        params: topicContracts.prepareNextRound.params,
+        body: topicContracts.prepareNextRound.body,
+        response: {
+          200: topicContracts.prepareNextRound.response,
+          ...topicContracts.prepareNextRound.errors,
+        },
+      },
+    },
+    async (request, reply) => {
+      // Preparation must not trigger the public lobby's empty-room reopening path.
+      const topic = await resolveTopic(request.params.topicId, false);
+      if (!topic) return reply.code(404).send({ message: "Topic not found" });
+      const { lobbyId, token, roundId } = request.body;
+      const identity = await options.livekit.verifyParticipantToken(
+        token,
+        `debate-${lobbyId}`,
+      );
+      if (!identity)
+        return reply
+          .code(401)
+          .send({ message: "Your room session expired. Rejoin the lobby." });
+      const publicLobby = !topic.record && lobbyId === topic.id;
+      const read = () =>
+        publicLobby
+          ? options.publicLobbyState.find(lobbyId)
+          : findLobby(lobbyId);
+      const lobby = await read();
+      if (
+        !lobby ||
+        ("creatorIdentity" in lobby &&
+          (lobby.topicId !== topic.id ||
+            (topic.record && lobbyId !== topic.id) ||
+            (lobby.expiresAt && lobby.expiresAt <= new Date())))
+      )
+        return reply.code(404).send({ message: "Lobby not found" });
+      const host =
+        "creatorIdentity" in lobby ? lobby.creatorIdentity : lobby.hostIdentity;
+      if (identity !== host)
+        return reply
+          .code(403)
+          .send({ message: "Only the lobby host can prepare the next round." });
+      if (
+        lobby.roundId !== roundId ||
+        (lobby.state !== "ENDED" && lobby.state !== "WAITING")
+      )
+        return reply.code(409).send({
+          message:
+            "This round is not ready for preparation. Refresh the lobby and try again.",
+        });
+      const history = await options.debateResults.roundsFor(lobbyId);
+      if (!history.some((round) => round.roundId === roundId))
+        return reply.code(409).send({
+          message: "Results must be finalized before preparing the next round.",
+        });
+      const store = publicLobby
+        ? options.publicLobbyState
+        : options.privateLobbies;
+      if (lobby.state === "ENDED") {
+        const updated = await store.updateState(
+          lobbyId,
+          "ENDED",
+          "WAITING",
+          null,
+          null,
+          undefined,
+          roundId,
+        );
+        if (!updated) {
+          const latest = await read();
+          if (latest?.state !== "WAITING" || latest.roundId !== roundId)
+            return reply.code(409).send({
+              message: "The lobby changed. Refresh it and try again.",
+            });
+        }
+        publishPublicChange();
+      }
+      const prepared = await read();
+      if (prepared?.state !== "WAITING" || prepared.roundId !== roundId)
+        return reply
+          .code(409)
+          .send({ message: "The lobby changed. Refresh it and try again." });
+      try {
+        await options.livekit.updateRoomMetadata(
+          `debate-${lobbyId}`,
+          "WAITING",
+        );
+      } catch (err) {
+        app.log.error(
+          { err, lobbyId },
+          "Could not broadcast next-round preparation",
+        );
+        return reply.code(503).send({
+          message:
+            "The lobby is waiting, but its status could not be shared with everyone. Retry preparation.",
+        });
+      }
+      return { state: "WAITING" as const, roundId };
+    },
+  );
+
+  app.post(
     topicContracts.endRound.path,
     {
       schema: {
@@ -565,7 +689,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       },
     },
     async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
+      const topic = await resolveTopic(request.params.topicId, false);
       if (!topic) {
         return reply.code(404).send({ message: "Topic not found" });
       }
@@ -584,6 +708,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       const isPublicLobby = !topic.record && lobbyId === topic.id;
       let hostIdentity: string | null;
       let state: JoinResult["state"];
+      let currentRoundId: string | null;
       if (isPublicLobby) {
         const lobby = await options.publicLobbyState.find(topic.id);
         if (!lobby) {
@@ -593,6 +718,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         }
         hostIdentity = lobby.hostIdentity;
         state = lobby.state;
+        currentRoundId = lobby.roundId ?? null;
       } else {
         const lobby = await findLobby(lobbyId);
         if (
@@ -604,6 +730,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         }
         hostIdentity = lobby.creatorIdentity;
         state = lobby.state;
+        currentRoundId = lobby.roundId ?? null;
       }
 
       if (identity !== hostIdentity) {
@@ -614,6 +741,18 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         });
       }
 
+      const previousRoundId =
+        (await options.debateResults.roundsFor(lobbyId)).at(-1)?.roundId ??
+        null;
+      if (
+        request.body.roundId !==
+        (state === "DEBATE_IN_PROGRESS" ? previousRoundId : currentRoundId)
+      ) {
+        return reply.code(409).send({
+          message:
+            "This start request targets a previous round. Refresh the lobby and try again.",
+        });
+      }
       if (state === "DEBATE_IN_PROGRESS") {
         if (!(await publishDebateStarted(lobbyId))) {
           return reply.code(503).send({
@@ -669,6 +808,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             roundEndsAt,
             null,
             randomUUID(),
+            currentRoundId,
           )
         : await options.privateLobbies.updateState(
             lobbyId,
@@ -677,12 +817,20 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             roundEndsAt,
             null,
             randomUUID(),
+            currentRoundId,
           );
       if (!updated) {
-        const latestState = isPublicLobby
-          ? (await options.publicLobbyState.find(topic.id))?.state
-          : (await findLobby(lobbyId))?.state;
-        if (latestState === "DEBATE_IN_PROGRESS") {
+        const latest = isPublicLobby
+          ? await options.publicLobbyState.find(topic.id)
+          : await findLobby(lobbyId);
+        const latestState = latest?.state;
+        const latestPreviousId =
+          (await options.debateResults.roundsFor(lobbyId)).at(-1)?.roundId ??
+          null;
+        if (
+          latestState === "DEBATE_IN_PROGRESS" &&
+          latestPreviousId === request.body.roundId
+        ) {
           if (!(await publishDebateStarted(lobbyId))) {
             return reply.code(503).send({
               message:

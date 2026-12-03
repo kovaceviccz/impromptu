@@ -84,7 +84,7 @@ test("creating a public topic creates its only lobby and closing it removes the 
   }
 });
 
-test("public positions reopen after the completed round's debaters leave", async ({
+test("the host prepares another public round without reconnecting participants", async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -133,6 +133,30 @@ test("public positions reopen after the completed round's debaters leave", async
   await expect(page.getByRole("region", { name: "Round results" })).toBeVisible(
     { timeout: 35_000 },
   );
+  const roomUrls = guests.map((guest) => guest.url());
+  for (const guest of guests) {
+    await expect(
+      guest.getByRole("region", { name: "Round results" }),
+    ).toBeVisible();
+    await expect(
+      guest.getByRole("button", { name: "Prepare Next Round" }),
+    ).toHaveCount(0);
+  }
+  await page
+    .getByRole("button", { name: "Prepare Next Round", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Start Debate", exact: true }),
+  ).toBeEnabled();
+  for (const [index, guest] of guests.entries()) {
+    await expect(
+      guest.getByRole("region", { name: "Round results" }),
+    ).toHaveCount(0);
+    await expect(
+      guest.getByText("Waiting for others to join..."),
+    ).toBeVisible();
+    await expect(guest).toHaveURL(roomUrls[index]);
+  }
   for (const guest of guests) {
     await guest.getByRole("button", { name: "Leave lobby" }).click();
     await expect(guest).toHaveURL(/\/$/);
@@ -157,8 +181,11 @@ test("public positions reopen after the completed round's debaters leave", async
     page.getByRole("button", { name: "Start Debate", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("region", { name: "Round results" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Start Debate", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByRole("region", { name: "Round results" })).toHaveCount(
+    0,
+  );
   await guests[0]
     .locator('[data-slot="card"]')
     .filter({ has: guests[0].getByRole("heading", { name: title }) })

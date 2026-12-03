@@ -84,6 +84,7 @@ const {
   sendChat,
   startDebateRequest,
   endRoundRequest,
+  prepareNextRoundRequest,
   submitVoteRequest,
   setAttributes,
   setName,
@@ -91,6 +92,7 @@ const {
 } = vi.hoisted(() => ({
   submitVoteRequest: vi.fn<typeof import("../api").submitVote>(),
   endRoundRequest: vi.fn<typeof import("../api").endRound>(),
+  prepareNextRoundRequest: vi.fn<typeof import("../api").prepareNextRound>(),
   disconnectRoom: vi.fn<() => Promise<void>>(),
   joinRoom:
     vi.fn<
@@ -143,6 +145,19 @@ const {
   },
 }));
 
+async function broadcastPhase(state: JoinResult["state"]) {
+  const previous = await getParticipants.mock.results.at(-1)?.value;
+  getParticipants.mockResolvedValue({
+    hostIdentity: null,
+    participants: [],
+    ...previous,
+    state,
+  });
+  await act(async () => {
+    for (const listener of roomState.metadataListeners) listener(state);
+  });
+}
+
 beforeEach(() => {
   submitVoteRequest.mockImplementation(async (_, input) => ({
     roundId: "11111111-1111-4111-8111-111111111111",
@@ -183,6 +198,7 @@ vi.mock("../api", async (importOriginal) => ({
   leaveTopic: leaveRoom,
   startDebate: startDebateRequest,
   endRound: endRoundRequest,
+  prepareNextRound: prepareNextRoundRequest,
   submitVote: submitVoteRequest,
   getRoomParticipants: getParticipants,
   sendRoomChatMessage: sendChat,
@@ -470,9 +486,7 @@ describe("DebateExperience", () => {
     expect(
       screen.queryByRole("button", { name: /Yes: intention still matters.*1/ }),
     ).toBeNull();
-    act(() => {
-      for (const listener of roomState.metadataListeners) listener("VOTING");
-    });
+    await broadcastPhase("VOTING");
     const sidesFilled = screen.getByText("Sides filled").closest("div");
     const spectatorCount = screen.getByText("Spectators").closest("div");
     expect(within(sidesFilled!).getByText("1 of 2")).toBeVisible();
@@ -736,9 +750,7 @@ describe("DebateExperience", () => {
         topicId: "dream-cheating",
       }),
     );
-    act(() => {
-      for (const listener of roomState.metadataListeners) listener("VOTING");
-    });
+    await broadcastPhase("VOTING");
     fireEvent.click(
       screen.getByRole("button", {
         name: /No: dreams are involuntary.*0/,
@@ -809,7 +821,7 @@ describe("DebateExperience", () => {
     ).toBeVisible();
     expect(await screen.findByText("1 spectator vote")).toBeVisible();
     expect(
-      within(readOnlyVote)
+      within(screen.getByTitle("Only spectators can vote."))
         .getByText("Yes: intention still matters")
         .closest("div"),
     ).toHaveStyle({ flexGrow: "2" });
@@ -1079,6 +1091,7 @@ describe("Participant roster", () => {
         lobbyId: creator.lobbyId,
         token: creator.token,
         durationSeconds: 600,
+        roundId: null,
       }),
     );
   });
@@ -1229,12 +1242,13 @@ describe("Participant roster", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start Debate" }));
     expect(await screen.findByText("Debate in progress ...")).toBeVisible();
     expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
+      roundId: null,
       lobbyId: creator.lobbyId,
       token: creator.token,
     });
   });
 
-  it("updates every participant's lobby status from room metadata", () => {
+  it("updates every participant's lobby status from room metadata", async () => {
     render(
       <MemoryRouter>
         <DebateExperience join={spectatorJoin} />
@@ -1242,11 +1256,7 @@ describe("Participant roster", () => {
     );
     expect(screen.getByText("Waiting for others to join...")).toBeVisible();
 
-    act(() => {
-      for (const listener of roomState.metadataListeners) {
-        listener("DEBATE_IN_PROGRESS");
-      }
-    });
+    await broadcastPhase("DEBATE_IN_PROGRESS");
 
     expect(screen.getByText("Debate in progress ...")).toBeVisible();
     expect(
@@ -1274,9 +1284,7 @@ describe("Participant roster", () => {
     expect(screen.getAllByText("Debate in progress ...")).toHaveLength(2);
     const attributeWrites = setAttributes.mock.calls.length;
     for (let delivery = 0; delivery < 2; delivery++) {
-      act(() => {
-        for (const listener of roomState.metadataListeners) listener("VOTING");
-      });
+      await broadcastPhase("VOTING");
       expect(screen.getAllByText("Audience voting is open")).toHaveLength(2);
       expect(
         screen.queryByText("Debate in progress ..."),
@@ -1433,9 +1441,7 @@ describe("Participant roster", () => {
     );
     await act(async () => {});
     expect(screen.getAllByText("Voting is closed")).toHaveLength(2);
-    act(() => {
-      for (const listener of roomState.metadataListeners) listener("ENDED");
-    });
+    await broadcastPhase("ENDED");
     expect(screen.getAllByText("Voting is closed")).toHaveLength(2);
     expect(screen.queryByText("Voting opens when the round ends.")).toBeNull();
     expect(
@@ -1461,11 +1467,9 @@ describe("Participant roster", () => {
         />
       </MemoryRouter>,
     );
-    act(() => {
-      for (const listener of roomState.metadataListeners) listener("WAITING");
-    });
+    await broadcastPhase("WAITING");
     expect(screen.getByText("Waiting for others to join...")).toBeVisible();
-    await act(async () => {});
+    await broadcastPhase("VOTING");
     const choice = screen.getByRole("button", {
       name: /No: dreams are involuntary/,
     });
@@ -2009,6 +2013,19 @@ describe("Participant roster", () => {
       </MemoryRouter>,
     );
 
+    await act(async () => {
+      roomState.chatCallback?.({
+        payload: new TextEncoder().encode(
+          JSON.stringify({
+            id: "f0000000-0000-4000-8000-000000000009",
+            message: "Preserve chat through role changes",
+            senderIdentity: "viewer",
+            senderName: "Viewer",
+            timestamp: 1,
+          }),
+        ),
+      });
+    });
     expect(
       within(roster().debaters).queryByRole("button", { name: /^Debate/ }),
     ).toBeNull();
@@ -2020,6 +2037,9 @@ describe("Participant roster", () => {
         "rejoined-token",
       ),
     );
+    expect(
+      screen.getByText("Preserve chat through role changes"),
+    ).toBeVisible();
     expect(joinRoom).toHaveBeenCalledWith("dream-cheating", {
       intent: "spectator",
       lobbyId: "dream-cheating",
@@ -2382,5 +2402,331 @@ describe("Participant roles", () => {
     expect(
       within(spectators).getByText("Test spectator (you)").closest("li"),
     ).toHaveClass("bg-sky-50");
+  });
+});
+
+describe("preparing the next round", () => {
+  const roundId = "f0000000-0000-4000-8000-000000000001";
+  const host = {
+    lobbyId: "dream-cheating",
+    topicId: "dream-cheating",
+    topicTitle: "Can you cheat in a dream?",
+    sides: ["Yes: intention still matters", "No: dreams are involuntary"] as [
+      string,
+      string,
+    ],
+    participantIdentity: "7ffcd8af-4d5a-45d9-97cc-6db63b930b09",
+    displayName: "Host",
+    role: "spectator" as const,
+    sideIndex: null,
+    livekitUrl: "ws://localhost:7880",
+    token: "host-token",
+    state: "ENDED" as const,
+    isCreator: true,
+    hostIdentity: "7ffcd8af-4d5a-45d9-97cc-6db63b930b09",
+    visibility: "private" as const,
+    lobbyName: "Session lobby",
+    joinCode: "ABC123",
+  };
+  const endedStatus = {
+    hostIdentity: host.participantIdentity,
+    state: "ENDED" as const,
+    roundId,
+    roundEndsAt: null,
+    votingEndsAt: new Date(0).toISOString(),
+    voteCounts: [0, 0] as [number, number],
+    selectedVote: null,
+    participants: [],
+    results: {
+      debaters: [
+        { name: "Ada", votes: 0 },
+        { name: "Grace", votes: 0 },
+      ] as [{ name: string; votes: number }, { name: string; votes: number }],
+      winningSide: null,
+    },
+  };
+  const waitingStatus = {
+    ...endedStatus,
+    state: "WAITING" as const,
+    votingEndsAt: null,
+    results: null,
+    voteEligible: false,
+  };
+
+  it("prepares once without reconnecting and retains chat, the code, roles, and timer settings", async () => {
+    sessionStorage.setItem(
+      `impromptu.room-prefs.${host.topicId}`,
+      JSON.stringify({ endMode: "timer", durationMinutes: 10 }),
+    );
+    getParticipants.mockResolvedValue(endedStatus);
+    let finish!: () => void;
+    prepareNextRoundRequest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ state: "WAITING", roundId });
+        }),
+    );
+    render(
+      <MemoryRouter>
+        <DebateExperience join={host} />
+      </MemoryRouter>,
+    );
+    const room = screen.getByTestId("livekit-room");
+    await act(async () => {
+      roomState.chatCallback?.({
+        payload: new TextEncoder().encode(
+          JSON.stringify({
+            id: "f0000000-0000-4000-8000-000000000002",
+            message: "Keep this conversation",
+            senderIdentity: "viewer",
+            senderName: "Viewer",
+            timestamp: 1,
+          }),
+        ),
+      });
+    });
+    const prepare = await screen.findByRole("button", {
+      name: "Prepare Next Round",
+    });
+    fireEvent.click(prepare);
+    fireEvent.click(prepare);
+    expect(
+      screen.getByRole("button", { name: "Preparing next round…" }),
+    ).toBeDisabled();
+    expect(prepareNextRoundRequest).toHaveBeenCalledTimes(1);
+    expect(prepareNextRoundRequest).toHaveBeenCalledWith(host.topicId, {
+      lobbyId: host.lobbyId,
+      token: host.token,
+      roundId,
+    });
+    getParticipants.mockResolvedValue(waitingStatus);
+    await act(async () => finish());
+    expect(
+      screen.queryByRole("button", { name: "Prepare Next Round" }),
+    ).toBeNull();
+    expect(screen.getByText("10 minute timer")).toBeVisible();
+    expect(screen.getByTestId("livekit-room")).toBe(room);
+    expect(screen.getByText("Keep this conversation")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Copy lobby code ABC123" }),
+    ).toBeVisible();
+    expect(room).toHaveAttribute("data-token", host.token);
+    expect(room).toHaveAttribute("data-connect", "true");
+    expect(leaveRoom).not.toHaveBeenCalled();
+    expect(joinRoom).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Round settings" }));
+    expect(
+      screen.getByRole("spinbutton", { name: "Round duration in minutes" }),
+    ).toHaveValue(10);
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: "Round duration in minutes" }),
+      { target: { value: "15" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(screen.getByText("15 minute timer")).toBeVisible();
+    expect(screen.getByTestId("livekit-room")).toBe(room);
+    expect(screen.getByText("Keep this conversation")).toBeVisible();
+    expect(
+      JSON.parse(
+        sessionStorage.getItem(`impromptu.room-prefs.${host.topicId}`)!,
+      ),
+    ).toMatchObject({ endMode: "timer", durationMinutes: 15 });
+  });
+
+  it("keeps retry available after a failed broadcast even when polling already shows waiting", async () => {
+    getParticipants.mockResolvedValue(endedStatus);
+    prepareNextRoundRequest.mockRejectedValueOnce(
+      new ApiError("Retry preparation.", 503),
+    );
+    render(
+      <MemoryRouter>
+        <DebateExperience join={host} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Prepare Next Round" }),
+    );
+    expect(await screen.findByText("Retry preparation.")).toBeVisible();
+    getParticipants.mockResolvedValue(waitingStatus);
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("WAITING");
+    });
+    const retry = screen.getByRole("button", { name: "Retry preparation" });
+    prepareNextRoundRequest.mockResolvedValueOnce({
+      state: "WAITING",
+      roundId,
+    });
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Retry preparation" }),
+      ).toBeNull(),
+    );
+    expect(prepareNextRoundRequest).toHaveBeenCalledTimes(2);
+    expect(prepareNextRoundRequest.mock.calls[1]![1].roundId).toBe(roundId);
+    expect(screen.queryByText("Retry preparation.")).toBeNull();
+  });
+
+  it("synchronizes connected participants and ignores stale phase broadcasts", async () => {
+    getParticipants.mockResolvedValue(endedStatus);
+    const participant = {
+      ...host,
+      isCreator: false,
+      participantIdentity: "f0000000-0000-4000-8000-000000000003",
+      token: "viewer-token",
+      joinCode: undefined,
+    };
+    render(
+      <MemoryRouter>
+        <DebateExperience join={host} />
+        <DebateExperience join={participant} />
+      </MemoryRouter>,
+    );
+    const rooms = screen.getAllByTestId("livekit-room");
+    expect(
+      await screen.findByText(
+        "Waiting for the host to prepare the next round.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: "Prepare Next Round" }),
+    ).toHaveLength(1);
+    getParticipants.mockResolvedValue(waitingStatus);
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("WAITING");
+    });
+    expect(screen.getByRole("button", { name: "Start Debate" })).toBeVisible();
+    expect(screen.getByText("Waiting for others to join...")).toBeVisible();
+    expect(screen.getAllByTestId("livekit-room")).toEqual(rooms);
+    const activeStatus = {
+      ...waitingStatus,
+      state: "DEBATE_IN_PROGRESS" as const,
+      roundId: "f0000000-0000-4000-8000-000000000004",
+    };
+    getParticipants.mockResolvedValue(activeStatus);
+    await act(async () => {
+      for (const listener of roomState.metadataListeners)
+        listener("DEBATE_IN_PROGRESS");
+    });
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("WAITING");
+    });
+    expect(screen.getAllByText("Debate in progress ...")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Start Debate" })).toBeNull();
+  });
+
+  it("ignores a delayed end response after the host has prepared the next round", async () => {
+    getParticipants.mockResolvedValue({
+      ...endedStatus,
+      state: "DEBATE_IN_PROGRESS",
+      results: null,
+      votingEndsAt: null,
+    });
+    let finish!: (value: { state: "VOTING" }) => void;
+    endRoundRequest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(
+      <MemoryRouter>
+        <DebateExperience join={{ ...host, state: "DEBATE_IN_PROGRESS" }} />
+      </MemoryRouter>,
+    );
+    const endButton = await screen.findByRole("button", { name: "End round" });
+    await waitFor(() => expect(endButton).toBeEnabled());
+    fireEvent.click(endButton);
+    getParticipants.mockResolvedValue(waitingStatus);
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("WAITING");
+    });
+    await act(async () => finish({ state: "VOTING" }));
+    expect(screen.getByRole("button", { name: "Start Debate" })).toBeVisible();
+    expect(screen.queryByText("Audience voting is open")).toBeNull();
+  });
+
+  it("ignores a previous round's delayed vote response after returning to waiting", async () => {
+    getParticipants.mockResolvedValue({
+      ...endedStatus,
+      state: "VOTING",
+      results: null,
+      votingEndsAt: new Date(Date.now() + 30000).toISOString(),
+      voteEligible: true,
+    });
+    let finish!: (
+      value: Awaited<ReturnType<typeof import("../api").submitVote>>,
+    ) => void;
+    submitVoteRequest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(
+      <MemoryRouter>
+        <DebateExperience join={{ ...host, state: "VOTING" }} />
+      </MemoryRouter>,
+    );
+    await act(async () => {});
+    fireEvent.click(
+      screen.getByRole("button", { name: /No: dreams are involuntary/ }),
+    );
+    expect(screen.getByText("Submitting vote…")).toBeVisible();
+    getParticipants.mockResolvedValue(waitingStatus);
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("WAITING");
+    });
+    await act(async () =>
+      finish({
+        roundId,
+        votingEndsAt: new Date(Date.now() + 30000).toISOString(),
+        voteCounts: [0, 1],
+        selectedVote: "1",
+      }),
+    );
+    expect(screen.queryByText("Your vote was received.")).toBeNull();
+    expect(screen.queryByText("Submitting vote…")).toBeNull();
+    expect(screen.getByText("0 spectator votes")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Start Debate" })).toBeVisible();
+  });
+
+  it("does not offer preparation before results are finalized or to a non-host", async () => {
+    getParticipants.mockResolvedValue({
+      ...endedStatus,
+      state: "VOTING",
+      votingEndsAt: new Date(Date.now() + 30000).toISOString(),
+      results: null,
+    });
+    const view = render(
+      <MemoryRouter>
+        <DebateExperience join={{ ...host, state: "VOTING" }} />
+      </MemoryRouter>,
+    );
+    await act(async () => {});
+    expect(
+      screen.queryByRole("button", { name: "Prepare Next Round" }),
+    ).toBeNull();
+    view.unmount();
+    getParticipants.mockResolvedValue(endedStatus);
+    render(
+      <MemoryRouter>
+        <DebateExperience
+          join={{
+            ...host,
+            isCreator: false,
+            participantIdentity: "f0000000-0000-4000-8000-000000000003",
+          }}
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText(
+        "Waiting for the host to prepare the next round.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Prepare Next Round" }),
+    ).toBeNull();
   });
 });

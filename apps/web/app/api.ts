@@ -107,6 +107,22 @@ export async function joinTopic(topicId: string, input: JoinInput) {
   return readResponse(response, apiContract.join.response);
 }
 
+export async function prepareNextRound(
+  topicId: string,
+  input: { lobbyId: string; token: string; roundId: string },
+) {
+  return readResponse(
+    await postJson(
+      apiContract.prepareNextRound.path.replace(
+        ":topicId",
+        encodeURIComponent(topicId),
+      ),
+      input,
+    ),
+    apiContract.prepareNextRound.response,
+  );
+}
+
 export async function endRound(
   topicId: string,
   input: { lobbyId: string; token: string; roundId: string },

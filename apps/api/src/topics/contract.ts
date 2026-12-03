@@ -224,6 +224,8 @@ export const chatModerationErrorSchema = z.strictObject({
 });
 
 export const startDebateBodySchema = z.strictObject({
+  // The waiting lobby's last round ID, or null for its first start. Reuse on retries.
+  roundId: z.uuid().nullable(),
   durationSeconds: z.number().int().min(60).max(3600).optional(),
   lobbyId: z.string().min(1),
   token: z.string().min(1),
@@ -304,6 +306,23 @@ export const topicContracts = {
     body: lobbyCreateBodySchema,
     response: joinResultSchema,
     errors: { 409: errorSchema },
+  },
+  prepareNextRound: {
+    method: "POST",
+    path: "/api/topics/:topicId/prepare-next-round",
+    params: topicParamsSchema,
+    body: leaveBodySchema.extend({ roundId: z.uuid() }),
+    response: z.strictObject({
+      state: z.literal("WAITING"),
+      roundId: z.uuid(),
+    }),
+    errors: {
+      401: errorSchema,
+      403: errorSchema,
+      404: errorSchema,
+      409: errorSchema,
+      503: errorSchema,
+    },
   },
   endRound: {
     method: "POST",

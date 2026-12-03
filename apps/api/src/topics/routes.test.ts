@@ -779,6 +779,7 @@ describe("API contracts", () => {
       method: "POST",
       url: "/api/topics/dream-cheating/start",
       payload: {
+        roundId: null,
         lobbyId: "dream-cheating",
         token: second.participantIdentity,
       },
@@ -1359,7 +1360,12 @@ describe("ending rounds", () => {
     const response = await app.inject({
       method: "POST",
       url: "/api/topics/dream-cheating/start",
-      payload: { lobbyId, token: creatorIdentity, durationSeconds: 60 },
+      payload: {
+        lobbyId,
+        token: creatorIdentity,
+        durationSeconds: 60,
+        roundId: "00000000-0000-4000-8000-000000000008",
+      },
     });
     expect(response.statusCode).toBe(200);
     expect(
@@ -1781,7 +1787,7 @@ describe.each(["starter", "created"] as const)(
           ? "dream-cheating"
           : "de442318-535a-4007-a26d-553652066baf";
       const voting = {
-        roundId: "previous-round",
+        roundId: "00000000-0000-4000-8000-000000000009",
         endsAt: new Date(0).toISOString(),
         eligible: ["viewer"],
         votes: { viewer: "0" as const },
@@ -1798,6 +1804,7 @@ describe.each(["starter", "created"] as const)(
                 side1: "No",
                 visibility: "public",
                 state: "ENDED",
+                roundId: voting.roundId,
                 voting,
                 roundEndsAt: new Date(0),
                 creatorIdentity: "viewer",
@@ -1813,6 +1820,7 @@ describe.each(["starter", "created"] as const)(
           topicId: id,
           hostIdentity: "viewer",
           state: "ENDED",
+          roundId: voting.roundId,
           voting,
           roundEndsAt: new Date(0),
         },
@@ -1840,6 +1848,18 @@ describe.each(["starter", "created"] as const)(
       ];
       livekit.active.set(`debate-${id}`, participants);
       const debateResults = createMemoryDebateResultStore();
+      await debateResults.completeRound({
+        lobbyId: id,
+        roundId: voting.roundId,
+        prompt: "Previous topic",
+        sides: ["Yes", "No"],
+        debaters: [
+          { identity: null, name: "First", votes: 1 },
+          { identity: null, name: "Second", votes: 0 },
+        ],
+        winningSide: 0,
+        completedAt: new Date(0).toISOString(),
+      });
       const app = await testApp(livekit.gateway, privateStore, {
         debateResults,
         publicLobbyState: publicStore,
@@ -1895,11 +1915,18 @@ describe.each(["starter", "created"] as const)(
       expect(
         (await leave("a1000000-0000-4000-8000-000000000002")).statusCode,
       ).toBe(200);
+      expect((await card()).sideAvailability).toEqual([false, false]);
+      const prepared = await app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/prepare-next-round`,
+        payload: { lobbyId: id, token: "viewer", roundId: voting.roundId },
+      });
+      expect(prepared.statusCode).toBe(200);
       expect((await card()).sideAvailability).toEqual([true, true]);
       expect(await read()).toMatchObject({
         state: "WAITING",
         roundEndsAt: null,
-        voting,
+        voting: null,
       });
       expect(livekit.roomMetadata.get(`debate-${id}`)).toBe("WAITING");
       for (const sideIndex of [0, 1]) {
@@ -1931,7 +1958,7 @@ describe.each(["starter", "created"] as const)(
           await app.inject({
             method: "POST",
             url: `/api/topics/${id}/start`,
-            payload: { lobbyId: id, token: "viewer" },
+            payload: { lobbyId: id, token: "viewer", roundId: voting.roundId },
           })
         ).statusCode,
       ).toBe(200);
@@ -1969,8 +1996,8 @@ describe.each(["starter", "created"] as const)(
         { timeout: 2500 },
       );
       const history = await debateResults.roundsFor(id);
-      expect(history).toHaveLength(1);
-      expect(history[0]).toMatchObject({
+      expect(history).toHaveLength(2);
+      expect(history[1]).toMatchObject({
         lobbyId: id,
         roundId: startedRoundId,
         prompt: next.prompt!.title,
@@ -1988,7 +2015,7 @@ describe.each(["starter", "created"] as const)(
       ).resolves.toMatchObject({ totalDebates: 2, wins: 2 });
     });
 
-    it("recovers vacant positions after a disconnect without requiring a leave request", async () => {
+    it("keeps an occupied ended lobby closed until the host prepares another round", async () => {
       const { id, app, livekit, card } = await completedLobby();
       livekit.active.set(`debate-${id}`, [
         {
@@ -1998,16 +2025,236 @@ describe.each(["starter", "created"] as const)(
           sideIndex: null,
         },
       ]);
-      expect((await card()).sideAvailability).toEqual([true, true]);
+      expect((await card()).sideAvailability).toEqual([false, false]);
       const status = await app.inject({
         method: "POST",
         url: `/api/topics/${id}/participants`,
         payload: { lobbyId: id, token: "viewer" },
       });
       expect(status.json()).toMatchObject({
-        state: "WAITING",
+        state: "ENDED",
         results: { winningSide: 0 },
       });
     });
+  },
+);
+
+describe.each(["starter", "public", "private"] as const)(
+  "preparing %s lobby rounds",
+  (kind) => {
+    const initialRoundId = "e0000000-0000-4000-8000-000000000001";
+    async function fixture() {
+      const id =
+        kind === "starter"
+          ? "dream-cheating"
+          : "e0000000-0000-4000-8000-000000000002";
+      const title =
+        kind === "starter" ? "Can you cheat in a dream?" : "Reusable topic";
+      const voting = {
+        roundId: initialRoundId,
+        endsAt: new Date(0).toISOString(),
+        eligible: ["host"],
+        votes: {},
+        debaterNames: { "0": "Ada", "1": "Grace" },
+      };
+      const privateStore = createMemoryPrivateLobbyStore(
+        kind === "starter"
+          ? []
+          : [
+              {
+                id,
+                topicId: id,
+                name: title,
+                side0: "Yes",
+                side1: "No",
+                category: "Society",
+                visibility: kind,
+                creatorIdentity: "host",
+                codeHash: kind === "private" ? "preserved-code" : null,
+                createdAt: new Date(),
+                expiresAt: null,
+                state: "ENDED",
+                roundId: initialRoundId,
+                voting,
+              },
+            ],
+      );
+      const publicStore = createMemoryPublicLobbyStateStore([
+        {
+          topicId: id,
+          hostIdentity: "host",
+          state: "ENDED",
+          roundId: initialRoundId,
+          voting,
+        },
+      ]);
+      const store = kind === "starter" ? publicStore : privateStore;
+      const read = () =>
+        kind === "starter" ? publicStore.find(id) : privateStore.findById(id);
+      const livekit = fakeLiveKit();
+      const participants: RoomParticipant[] = [
+        {
+          identity: "host",
+          displayName: "Host",
+          role: "spectator",
+          sideIndex: null,
+        },
+        { identity: "ada", displayName: "Ada", role: "debater", sideIndex: 0 },
+        {
+          identity: "grace",
+          displayName: "Grace",
+          role: "debater",
+          sideIndex: 1,
+        },
+      ];
+      livekit.active.set(`debate-${id}`, participants);
+      const debateResults = createMemoryDebateResultStore();
+      await debateResults.completeRound({
+        lobbyId: id,
+        roundId: initialRoundId,
+        prompt: title,
+        sides: ["Yes", "No"],
+        debaters: [
+          { identity: "ada", name: "Ada", votes: 0 },
+          { identity: "grace", name: "Grace", votes: 0 },
+        ],
+        winningSide: null,
+        completedAt: new Date(0).toISOString(),
+      });
+      const app = await testApp(livekit.gateway, privateStore, {
+        publicLobbyState: publicStore,
+        debateResults,
+      });
+      const prepare = (roundId = initialRoundId, token = "host") =>
+        app.inject({
+          method: "POST",
+          url: `/api/topics/${id}/prepare-next-round`,
+          payload: { lobbyId: id, token, roundId },
+        });
+      return {
+        id,
+        app,
+        store,
+        read,
+        livekit,
+        participants,
+        debateResults,
+        prepare,
+      };
+    }
+
+    it("preserves lobby membership and history and recovers failed broadcasts idempotently", async () => {
+      const { id, read, store, livekit, participants, debateResults, prepare } =
+        await fixture();
+      const before = (await read())!;
+      const update = vi.spyOn(store, "updateState");
+      vi.spyOn(livekit.gateway, "updateRoomMetadata").mockRejectedValueOnce(
+        new Error("broadcast unavailable"),
+      );
+      expect((await prepare()).statusCode).toBe(503);
+      expect(await read()).toEqual({
+        ...before,
+        state: "WAITING",
+        roundEndsAt: null,
+        voting: null,
+      });
+      const retry = await prepare();
+      expect(retry.statusCode).toBe(200);
+      expect(retry.json()).toEqual({
+        state: "WAITING",
+        roundId: initialRoundId,
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(livekit.roomMetadata.get(`debate-${id}`)).toBe("WAITING");
+      expect(livekit.active.get(`debate-${id}`)).toEqual(participants);
+      expect(livekit.removed).toEqual([]);
+      expect(livekit.issuedRooms).toEqual([]);
+      expect(await debateResults.roundsFor(id)).toHaveLength(1);
+      expect((await prepare()).statusCode).toBe(200);
+    });
+
+    it("requires a saved completed summary before leaving ENDED", async () => {
+      const { read, prepare, debateResults } = await fixture();
+      const before = structuredClone(await read());
+      vi.spyOn(debateResults, "roundsFor").mockResolvedValueOnce([]);
+      expect((await prepare()).statusCode).toBe(409);
+      expect(await read()).toEqual(before);
+    });
+
+    it("rejects non-host, stale, and unfinished preparation without changing state", async () => {
+      const { read, store, prepare } = await fixture();
+      const before = structuredClone(await read());
+      expect((await prepare(initialRoundId, "outsider")).statusCode).toBe(403);
+      expect(
+        (await prepare("e0000000-0000-4000-8000-000000000099")).statusCode,
+      ).toBe(409);
+      expect(await read()).toEqual(before);
+      await store.updateState(
+        kind === "starter"
+          ? "dream-cheating"
+          : "e0000000-0000-4000-8000-000000000002",
+        "ENDED",
+        "VOTING",
+      );
+      expect((await prepare()).statusCode).toBe(409);
+      expect((await read())?.state).toBe("VOTING");
+    });
+
+    it("supports three further rounds and rejects delayed preparation and start requests", async () => {
+      const { id, app, store, read, prepare, debateResults } = await fixture();
+      let previousRoundId = initialRoundId;
+      for (let round = 0; round < 3; round++) {
+        expect((await prepare(previousRoundId)).statusCode).toBe(200);
+        const start = (roundId: string) =>
+          app.inject({
+            method: "POST",
+            url: `/api/topics/${id}/start`,
+            payload: {
+              lobbyId: id,
+              token: "host",
+              roundId,
+              durationSeconds: 60,
+            },
+          });
+        const staleStartId =
+          round === 0 ? "e0000000-0000-4000-8000-000000000099" : initialRoundId;
+        expect((await start(staleStartId)).statusCode).toBe(409);
+        expect((await start(previousRoundId)).statusCode).toBe(200);
+        const started = (await read())!;
+        expect(started.roundId).not.toBe(previousRoundId);
+        expect(started.roundEndsAt).toBeInstanceOf(Date);
+        expect((await start(previousRoundId)).statusCode).toBe(200);
+        expect((await read())?.roundEndsAt).toEqual(started.roundEndsAt);
+        expect((await prepare(previousRoundId)).statusCode).toBe(409);
+        await store.updateState(
+          id,
+          "DEBATE_IN_PROGRESS",
+          "DEBATE_IN_PROGRESS",
+          new Date(0),
+        );
+        await vi.waitFor(
+          async () => expect((await read())?.state).toBe("VOTING"),
+          { timeout: 2500 },
+        );
+        const voting = (await read())!.voting!;
+        expect(voting.votes).toEqual({});
+        expect(voting.eligible).toContain("host");
+        await store.updateState(id, "VOTING", "VOTING", undefined, {
+          ...voting,
+          endsAt: new Date(Date.now() - 1).toISOString(),
+        });
+        await vi.waitFor(
+          async () => expect((await read())?.state).toBe("ENDED"),
+          { timeout: 2500 },
+        );
+        previousRoundId = started.roundId!;
+      }
+      expect(await debateResults.roundsFor(id)).toHaveLength(4);
+      await expect(debateResults.statisticsFor("ada")).resolves.toMatchObject({
+        totalDebates: 4,
+        wins: 0,
+        losses: 0,
+      });
+    }, 12000);
   },
 );

@@ -4,7 +4,12 @@ const keyFor = (topicId: string) => `impromptu.room.${topicId}`;
 const preferencesKeyFor = (topicId: string) =>
   `impromptu.room-prefs.${topicId}`;
 
-type RoomPreferences = { displayName?: string; vote?: "0" | "1" };
+type RoomPreferences = {
+  displayName?: string;
+  vote?: "0" | "1";
+  endMode?: "manual" | "timer";
+  durationMinutes?: number;
+};
 
 export function roomPreferences(topicId: string): RoomPreferences {
   try {
@@ -14,7 +19,19 @@ export function roomPreferences(topicId: string): RoomPreferences {
     if (!value || typeof value !== "object") return {};
     const displayName = "displayName" in value ? value.displayName : undefined;
     const vote = "vote" in value ? value.vote : undefined;
+    const endMode = "endMode" in value ? value.endMode : undefined;
+    const durationMinutes =
+      "durationMinutes" in value ? value.durationMinutes : undefined;
     return {
+      endMode:
+        endMode === "manual" || endMode === "timer" ? endMode : undefined,
+      durationMinutes:
+        typeof durationMinutes === "number" &&
+        Number.isInteger(durationMinutes) &&
+        durationMinutes >= 1 &&
+        durationMinutes <= 60
+          ? durationMinutes
+          : undefined,
       displayName: typeof displayName === "string" ? displayName : undefined,
       vote: vote === "0" || vote === "1" ? vote : undefined,
     };
