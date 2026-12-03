@@ -1,3 +1,4 @@
+import { PreparationSchema } from "./preparation/entity.js";
 import { fileURLToPath } from "node:url";
 
 import { Migrator } from "@mikro-orm/migrations";
@@ -31,6 +32,7 @@ export async function openDatabase(databaseUrl: string) {
       PrivateLobbySchema,
       PublicLobbyStateSchema,
       DebateResultSchema,
+      PreparationSchema,
     ],
     extensions: [Migrator],
     migrations: {

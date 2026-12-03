@@ -150,6 +150,252 @@ describe("API contracts", () => {
     expect(response.json().participantIdentity).toBe(created.account.id);
   });
 
+  it("edits and deletes only owned messages and broadcasts moderated revisions", async () => {
+    const { active, broadcasts, gateway } = fakeLiveKit();
+    active.set(
+      "debate-dream-cheating",
+      ["alice", "bob"].map((identity) => ({
+        displayName: identity,
+        identity,
+        role: "spectator" as const,
+        sideIndex: null,
+      })),
+    );
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original argument",
+      },
+    });
+    const id = created.json().id;
+    async function change(token: string, action: string, message?: string) {
+      return app.inject({
+        method: "POST",
+        url: `/api/topics/dream-cheating/chat/${id}`,
+        payload: {
+          lobbyId: "dream-cheating",
+          token,
+          action,
+          ...(message === undefined ? {} : { message }),
+        },
+      });
+    }
+    expect((await change("bob", "edit", "Stolen")).statusCode).toBe(403);
+    expect((await change("bob", "delete")).statusCode).toBe(403);
+    expect((await change("absent", "delete")).statusCode).toBe(403);
+    expect((await change("alice", "edit", "f.u.c.k")).statusCode).toBe(400);
+    expect((await change("alice", "edit", " ")).statusCode).toBe(400);
+    expect(broadcasts).toHaveLength(1);
+    const edited = await change("alice", "edit", "Corrected argument");
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json()).toMatchObject({
+      id,
+      message: "Corrected argument",
+      revision: 1,
+      edited: true,
+      senderIdentity: "alice",
+    });
+    expect(JSON.parse(new TextDecoder().decode(broadcasts[1]!.data))).toEqual(
+      edited.json(),
+    );
+    const deleted = await change("alice", "delete");
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toMatchObject({ id, revision: 2, deleted: true });
+    expect(JSON.parse(new TextDecoder().decode(broadcasts[2]!.data))).toEqual(
+      deleted.json(),
+    );
+    expect((await change("alice", "edit", "Resurrect")).statusCode).toBe(404);
+    expect(broadcasts).toHaveLength(3);
+  });
+
+  it("rejects expired sessions, wrong lobbies, missing messages, and oversized edits", async () => {
+    const { active, broadcasts, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original",
+      },
+    });
+    const url = `/api/topics/dream-cheating/chat/${created.json().id}`;
+    const payload = {
+      lobbyId: "dream-cheating",
+      token: "alice",
+      action: "edit",
+      message: "Correction",
+    };
+    const verify = vi.spyOn(gateway, "verifyParticipantToken");
+    verify.mockResolvedValueOnce(undefined);
+    expect(
+      (await app.inject({ method: "POST", url, payload })).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: { ...payload, lobbyId: "another-room" },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/topics/dream-cheating/chat/00000000-0000-4000-8000-000000000001",
+          payload,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: { ...payload, message: "x".repeat(501) },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(broadcasts).toHaveLength(1);
+    const accepted = await app.inject({ method: "POST", url, payload });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({
+      revision: 1,
+      message: "Correction",
+    });
+  });
+
+  it("serializes concurrent edits and deletion of the same message", async () => {
+    const { active, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original",
+      },
+    });
+    const url = `/api/topics/dream-cheating/chat/${created.json().id}`;
+    let signalStarted!: () => void;
+    let signalRelease!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      signalRelease = resolve;
+    });
+    vi.spyOn(gateway, "broadcastData").mockImplementationOnce(async () => {
+      signalStarted();
+      await release;
+    });
+    const editing = app
+      .inject({
+        method: "POST",
+        url,
+        payload: {
+          lobbyId: "dream-cheating",
+          token: "alice",
+          action: "edit",
+          message: "Correction",
+        },
+      })
+      .then((response) => response);
+    await started;
+    try {
+      const collision = await app.inject({
+        method: "POST",
+        url,
+        payload: {
+          lobbyId: "dream-cheating",
+          token: "alice",
+          action: "delete",
+        },
+      });
+      expect(collision.statusCode).toBe(409);
+    } finally {
+      signalRelease();
+    }
+    expect((await editing).json()).toMatchObject({ revision: 1 });
+    const deleted = await app.inject({
+      method: "POST",
+      url,
+      payload: { lobbyId: "dream-cheating", token: "alice", action: "delete" },
+    });
+    expect(deleted.json()).toMatchObject({ revision: 2, deleted: true });
+  });
+
+  it("keeps the prior message when broadcasting an edit fails", async () => {
+    const { active, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original",
+      },
+    });
+    const broadcast = vi
+      .spyOn(gateway, "broadcastData")
+      .mockRejectedValueOnce(new Error("offline"));
+    const url = `/api/topics/dream-cheating/chat/${created.json().id}`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: {
+            lobbyId: "dream-cheating",
+            token: "alice",
+            action: "edit",
+            message: "Changed",
+          },
+        })
+      ).statusCode,
+    ).toBe(503);
+    const deleted = await app.inject({
+      method: "POST",
+      url,
+      payload: { lobbyId: "dream-cheating", token: "alice", action: "delete" },
+    });
+    expect(deleted.json()).toMatchObject({ revision: 1, deleted: true });
+    broadcast.mockRestore();
+  });
+
   it("moderates authenticated spectator chat before broadcasting it", async () => {
     const { active, broadcasts, gateway } = fakeLiveKit();
     active.set("debate-dream-cheating", [

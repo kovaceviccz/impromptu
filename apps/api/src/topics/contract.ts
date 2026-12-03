@@ -216,6 +216,9 @@ export const chatMessageSchema = z.strictObject({
   senderIdentity: z.string().min(1),
   senderName: z.string().min(1),
   timestamp: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative().optional(),
+  edited: z.boolean().optional(),
+  deleted: z.boolean().optional(),
 });
 
 export const chatModerationErrorSchema = z.strictObject({
@@ -377,6 +380,25 @@ export const topicContracts = {
       404: errorSchema,
       409: chatModerationErrorSchema,
       429: chatModerationErrorSchema,
+      503: errorSchema,
+    },
+  },
+  updateChatMessage: {
+    method: "POST",
+    path: "/api/topics/:topicId/chat/:messageId",
+    params: topicParamsSchema.extend({ messageId: z.string().uuid() }),
+    body: roomParticipantsRequestSchema.extend({
+      action: z.enum(["edit", "delete"]),
+      message: z.string().trim().min(1).max(500).optional(),
+    }),
+    response: chatMessageSchema,
+    errors: {
+      400: errorSchema,
+      401: errorSchema,
+      403: errorSchema,
+      404: errorSchema,
+      409: errorSchema,
+      429: errorSchema,
       503: errorSchema,
     },
   },

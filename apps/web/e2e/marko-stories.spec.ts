@@ -233,6 +233,19 @@ test("keeps invitations usable on narrow screens and joins when room storage is 
       .first()
       .evaluate((element) => element.getBoundingClientRect().right),
   ).toBeLessThanOrEqual(320);
+  const preparation = page.getByRole("button", {
+    name: "Preparation",
+    exact: true,
+  });
+  await expect(preparation).toBeVisible();
+  expect(
+    await preparation.evaluate(
+      (element) => element.getBoundingClientRect().right,
+    ),
+  ).toBeLessThanOrEqual(320);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
   const watch = page.getByRole("button", { name: "Watch live", exact: true });
   const create = page.getByRole("button", {
     name: "Create debate",

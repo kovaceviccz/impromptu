@@ -285,3 +285,50 @@ export async function contractPost<T>(
     contract.response,
   );
 }
+
+export async function updateRoomChatMessage(input: {
+  topicId: string;
+  lobbyId: string;
+  token: string;
+  messageId: string;
+  action: "edit" | "delete";
+  message?: string;
+}) {
+  const path = apiContract.updateChatMessage.path
+    .replace(":topicId", encodeURIComponent(input.topicId))
+    .replace(":messageId", encodeURIComponent(input.messageId));
+  return readResponse(
+    await postJson(path, {
+      lobbyId: input.lobbyId,
+      token: input.token,
+      action: input.action,
+      ...(input.message === undefined ? {} : { message: input.message }),
+    }),
+    chatMessageSchema,
+  );
+}
+
+export async function getPreparation(
+  kind: import("@impromptu/api/contracts").PreparationKind,
+) {
+  const response = await fetch(
+    apiContract.preparation.path.replace(":kind", kind),
+    { cache: "no-store" },
+  );
+  if (response.status === 401) return null;
+  return readResponse(response, apiContract.preparation.response);
+}
+
+export async function savePreparation(
+  kind: import("@impromptu/api/contracts").PreparationKind,
+  input: unknown,
+) {
+  const body = apiContract.savePreparation.body.parse(input);
+  return readResponse(
+    await postJson(
+      apiContract.savePreparation.path.replace(":kind", kind),
+      body,
+    ),
+    apiContract.savePreparation.response,
+  );
+}
