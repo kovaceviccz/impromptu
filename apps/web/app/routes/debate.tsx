@@ -1,3 +1,6 @@
+import { PreparationTools } from "~/components/preparation-tools";
+import { mutedListSchema, useLocalLibrary } from "~/lib/local-library";
+import { mergeChatMessage } from "~/lib/chat-messages";
 import { InvitationTools } from "~/components/invitation-tools";
 import {
   PRODUCT,
@@ -107,6 +110,7 @@ import {
   joinTopic,
   leaveTopic,
   sendRoomChatMessage,
+  updateRoomChatMessage,
   startDebate as startDebateRequest,
 } from "../api";
 import {
@@ -492,7 +496,7 @@ function DebateVideos({ join }: { join: JoinResult }) {
   );
 }
 
-function RoomChat({
+export function RoomChat({
   canSend,
   initialDisplayName,
   lobbyId,
@@ -509,6 +513,16 @@ function RoomChat({
 }) {
   const room = useRoomContext();
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const muted = useLocalLibrary("impromptu.muted.v1", mutedListSchema);
+  const [editing, setEditing] = useState<ChatMessage>();
+  const [editText, setEditText] = useState("");
+  const [deleting, setDeleting] = useState<ChatMessage>();
+  const [updating, setUpdating] = useState(false);
+  const visibleMessages = chatMessages.filter(
+    (message) =>
+      !message.deleted &&
+      !muted.items.some((item) => item.identity === message.senderIdentity),
+  );
   const [isSending, setIsSending] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string>();
@@ -527,20 +541,42 @@ function RoomChat({
     }
     const result = chatMessageSchema.safeParse(decoded);
     if (!result.success) return;
-    setChatMessages((current) =>
-      current.some((message) => message.id === result.data.id)
-        ? current
-        : [...current, result.data],
-    );
+    setChatMessages((current) => mergeChatMessage(current, result.data));
   }, []);
   useDataChannel("impromptu.chat", receiveMessage);
 
   function rememberMessage(message: ChatMessage) {
-    setChatMessages((current) =>
-      current.some((item) => item.id === message.id)
-        ? current
-        : [...current, message],
-    );
+    setChatMessages((current) => mergeChatMessage(current, message));
+  }
+
+  async function changeMessage(
+    message: ChatMessage,
+    action: "edit" | "delete",
+  ) {
+    setUpdating(true);
+    setError(undefined);
+    try {
+      rememberMessage(
+        await updateRoomChatMessage({
+          topicId,
+          lobbyId,
+          token,
+          messageId: message.id,
+          action,
+          ...(action === "edit" ? { message: editText.trim() } : {}),
+        }),
+      );
+      setEditing(undefined);
+      setDeleting(undefined);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Message could not be updated.",
+      );
+    } finally {
+      setUpdating(false);
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -583,19 +619,137 @@ function RoomChat({
   }
 
   return (
-    <section className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] bg-background">
+    <section className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] bg-background">
+      <div className="grid gap-2 border-b p-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-semibold">Audience chat</span>
+          <PreparationTools />
+        </div>
+        <details>
+          <summary className="cursor-pointer text-sm">
+            Muted participants ({muted.items.length})
+          </summary>
+          {muted.items.length === 0 && (
+            <p className="text-xs">No participants muted.</p>
+          )}
+          {muted.items.map((item) => (
+            <div
+              className="flex items-center justify-between gap-2"
+              key={item.identity}
+            >
+              <span>{item.name}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  muted.save(
+                    muted.items.filter(
+                      (entry) => entry.identity !== item.identity,
+                    ),
+                  )
+                }
+              >
+                Unmute {item.name}
+              </Button>
+            </div>
+          ))}
+        </details>
+        {muted.error && <p role="alert">{muted.error}</p>}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+      <Dialog
+        open={Boolean(editing)}
+        onOpenChange={(open) => {
+          if (!open && !updating) setEditing(undefined);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit message</DialogTitle>
+            <DialogDescription>
+              Your changes will be visible to everyone in this lobby.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="grid gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (editing) void changeMessage(editing, "edit");
+            }}
+          >
+            <label htmlFor="chat-edit-text">
+              Message text
+              <Input
+                id="chat-edit-text"
+                value={editText}
+                maxLength={500}
+                required
+                onChange={(event) => setEditText(event.target.value)}
+              />
+            </label>
+            {error && <p role="alert">{error}</p>}
+            <Button
+              type="submit"
+              disabled={
+                updating ||
+                !editText.trim() ||
+                editText.trim() === editing?.message
+              }
+            >
+              Save changes
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(deleting)}
+        onOpenChange={(open) => {
+          if (!open && !updating) setDeleting(undefined);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete message?</DialogTitle>
+            <DialogDescription>
+              This removes your message for everyone in the lobby.
+            </DialogDescription>
+          </DialogHeader>
+          {error && <p role="alert">{error}</p>}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={updating}
+              onClick={() => setDeleting(undefined)}
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={updating}
+              onClick={() => {
+                if (deleting) void changeMessage(deleting, "delete");
+              }}
+            >
+              Confirm deletion
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <MessageScrollerProvider autoScroll>
         <MessageScroller>
           <MessageScrollerViewport>
             <MessageScrollerContent className="gap-4 p-4">
-              {chatMessages.length === 0 ? (
+              {visibleMessages.length === 0 ? (
                 <p className="my-auto text-center text-sm text-muted-foreground">
                   {canSend
                     ? "No messages yet. Start the conversation."
                     : "No spectator messages yet."}
                 </p>
               ) : (
-                chatMessages.map((message) => {
+                visibleMessages.map((message) => {
                   const name = message.senderName;
                   const isOwnMessage =
                     message.senderIdentity === participantIdentity;
@@ -622,6 +776,67 @@ function RoomChat({
                           >
                             <BubbleContent>{message.message}</BubbleContent>
                           </Bubble>
+                          {message.edited && (
+                            <span
+                              className={
+                                isOwnMessage
+                                  ? "self-end text-xs text-muted-foreground"
+                                  : "self-start text-xs text-muted-foreground"
+                              }
+                            >
+                              Edited
+                            </span>
+                          )}
+                          <div
+                            className={
+                              isOwnMessage
+                                ? "flex gap-1 self-end"
+                                : "flex gap-1 self-start"
+                            }
+                          >
+                            {isOwnMessage ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setError(undefined);
+                                    setEditing(message);
+                                    setEditText(message.message);
+                                  }}
+                                >
+                                  Edit
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setError(undefined);
+                                    setDeleting(message);
+                                  }}
+                                >
+                                  Delete
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={!muted.ready}
+                                onClick={() =>
+                                  muted.save([
+                                    ...muted.items,
+                                    {
+                                      identity: message.senderIdentity,
+                                      name: message.senderName,
+                                    },
+                                  ])
+                                }
+                              >
+                                Mute {name}
+                              </Button>
+                            )}
+                          </div>
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>
@@ -642,11 +857,6 @@ function RoomChat({
           className="grid gap-2 bg-muted/40 p-3"
           onSubmit={(event) => void submit(event)}
         >
-          {error ? (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
           <label className="sr-only" htmlFor="room-chat-input">
             {hasDisplayName ? "Message" : "Display name"}
           </label>

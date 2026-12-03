@@ -1,3 +1,4 @@
+import { PreparationTools } from "./preparation-tools";
 import { PRODUCT, type Account } from "@impromptu/api/contracts";
 import { CircleUserIcon } from "lucide-react";
 import { Link } from "react-router";
@@ -18,6 +19,7 @@ export function SiteHeader({ account }: { account: Account | null }) {
           aria-label="Account"
           className="flex min-w-0 items-center gap-1 sm:gap-2"
         >
+          <PreparationTools />
           {account ? (
             <Link
               className={buttonVariants({

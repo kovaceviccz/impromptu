@@ -1,3 +1,4 @@
+import { RoomChat } from "./debate";
 // @vitest-environment jsdom
 
 import "@testing-library/jest-dom/vitest";
@@ -62,6 +63,9 @@ function encodedChatMessage(input: {
   senderIdentity?: string;
   senderName?: string;
   timestamp?: number;
+  revision?: number;
+  edited?: boolean;
+  deleted?: boolean;
 }) {
   return {
     payload: new TextEncoder().encode(
@@ -82,6 +86,7 @@ const {
   roomState,
   getParticipants,
   sendChat,
+  updateChat,
   startDebateRequest,
   endRoundRequest,
   submitVoteRequest,
@@ -89,6 +94,7 @@ const {
   setName,
   localMedia,
 } = vi.hoisted(() => ({
+  updateChat: vi.fn<typeof import("../api").updateRoomChatMessage>(),
   submitVoteRequest: vi.fn<typeof import("../api").submitVote>(),
   endRoundRequest: vi.fn<typeof import("../api").endRound>(),
   disconnectRoom: vi.fn<() => Promise<void>>(),
@@ -173,6 +179,7 @@ beforeEach(() => {
     timestamp: 2,
   }));
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 vi.mock("../api", async (importOriginal) => ({
@@ -184,6 +191,7 @@ vi.mock("../api", async (importOriginal) => ({
   submitVote: submitVoteRequest,
   getRoomParticipants: getParticipants,
   sendRoomChatMessage: sendChat,
+  updateRoomChatMessage: updateChat,
 }));
 
 vi.mock("@livekit/components-react", async () => {
@@ -816,7 +824,7 @@ describe("DebateExperience", () => {
     expect(
       screen.queryByRole("button", { name: /Yes: intention still matters/ }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText("Audience chat")).not.toBeInTheDocument();
+    expect(screen.getByText("Audience chat")).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
     expect(setAttributes).not.toHaveBeenCalled();
@@ -2353,5 +2361,138 @@ describe("Participant roles", () => {
     expect(
       within(spectators).getByText("Test spectator (you)").closest("li"),
     ).toHaveClass("bg-sky-50");
+  });
+});
+
+describe("chat message tools", () => {
+  const props = {
+    canSend: true,
+    initialDisplayName: "Me",
+    lobbyId: "dream-cheating",
+    participantIdentity: "spectator-id",
+    token: "token",
+    topicId: "dream-cheating",
+  };
+  it("hides existing and arriving messages locally, persists mutes, and restores messages", async () => {
+    const view = render(<RoomChat {...props} />);
+    expect(await screen.findByText("Hello room")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Mute Another guest" }));
+    expect(screen.queryByText("Hello room")).not.toBeInTheDocument();
+    act(() =>
+      roomState.chatCallback?.(
+        encodedChatMessage({
+          id: "b42c79fa-07b1-4e50-b320-05526f8a0186",
+          message: "Hidden follow-up",
+        }),
+      ),
+    );
+    expect(screen.queryByText("Hidden follow-up")).not.toBeInTheDocument();
+    act(() =>
+      roomState.chatCallback?.(
+        encodedChatMessage({
+          id: "c42c79fa-07b1-4e50-b320-05526f8a0186",
+          message: "Visible other user",
+          senderIdentity: "third",
+          senderName: "Third",
+        }),
+      ),
+    );
+    expect(screen.getByText("Visible other user")).toBeVisible();
+    expect(JSON.parse(localStorage.getItem("impromptu.muted.v1")!)).toEqual([
+      { identity: "another-id", name: "Another guest" },
+    ]);
+    fireEvent.click(screen.getByText("Muted participants (1)"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Unmute Another guest" }),
+    );
+    expect(screen.getByText("Hello room")).toBeVisible();
+    expect(screen.getByText("Hidden follow-up")).toBeVisible();
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Mute Another guest" })[0]!,
+    );
+    view.unmount();
+    render(<RoomChat {...props} />);
+    expect(screen.queryByText("Hello room")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Muted participants (1)"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Unmute Another guest" }),
+    );
+    expect(screen.getByText("Hello room")).toBeVisible();
+  });
+
+  it("edits own messages and requires confirmation before deletion", async () => {
+    render(<RoomChat {...props} />);
+    const own = {
+      id: "d42c79fa-07b1-4e50-b320-05526f8a0186",
+      message: "My argument",
+      senderIdentity: "spectator-id",
+      senderName: "Me",
+      timestamp: 2,
+    };
+    act(() => roomState.chatCallback?.(encodedChatMessage(own)));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Message text"), {
+      target: { value: "Corrected argument" },
+    });
+    updateChat.mockResolvedValueOnce({
+      ...own,
+      message: "Corrected argument",
+      revision: 1,
+      edited: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText("Corrected argument")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(updateChat).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("Corrected argument")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    updateChat.mockResolvedValueOnce({
+      ...own,
+      message: "[deleted]",
+      revision: 2,
+      deleted: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Corrected argument")).not.toBeInTheDocument(),
+    );
+    expect(updateChat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: "delete", messageId: own.id }),
+    );
+  });
+
+  it("applies another participant's edits and deletions", () => {
+    render(<RoomChat {...props} />);
+    const id = "5b122360-7845-40fb-8d01-782daefc7337";
+    act(() =>
+      roomState.chatCallback?.(
+        encodedChatMessage({
+          id,
+          message: "Their correction",
+          revision: 1,
+          edited: true,
+        }),
+      ),
+    );
+    expect(screen.queryByText("Hello room")).not.toBeInTheDocument();
+    expect(screen.getByText("Their correction")).toBeVisible();
+    act(() =>
+      roomState.chatCallback?.(
+        encodedChatMessage({
+          id,
+          message: "[deleted]",
+          revision: 2,
+          deleted: true,
+        }),
+      ),
+    );
+    expect(screen.queryByText("Their correction")).not.toBeInTheDocument();
   });
 });
