@@ -1576,6 +1576,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
     if (
       endPending.current ||
       join.state !== "DEBATE_IN_PROGRESS" ||
+      !voting.roundId ||
       roundEndsAt !== null
     )
       return;
@@ -1584,6 +1585,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
     setRoomError(undefined);
     try {
       const result = await endRound(join.topicId, {
+        roundId: voting.roundId,
         lobbyId: join.lobbyId,
         token: join.token,
       });

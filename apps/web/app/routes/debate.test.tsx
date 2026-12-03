@@ -1092,6 +1092,7 @@ describe("Participant roster", () => {
     getParticipants.mockResolvedValue({
       hostIdentity: creator.hostIdentity,
       state: creator.state,
+      roundId: "00000000-0000-4000-8000-000000000008",
       roundEndsAt: null,
       participants: [],
     });
@@ -1113,7 +1114,11 @@ describe("Participant roster", () => {
     expect(
       screen.getByRole("button", { name: "Ending round…" }),
     ).toBeDisabled();
-    expect(endRoundRequest).toHaveBeenCalledTimes(1);
+    expect(endRoundRequest).toHaveBeenCalledWith(creator.topicId, {
+      lobbyId: creator.lobbyId,
+      token: creator.token,
+      roundId: "00000000-0000-4000-8000-000000000008",
+    });
     await act(async () => {
       finish({ state: "VOTING" });
     });

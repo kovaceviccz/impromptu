@@ -1,5 +1,6 @@
 export type Voting = {
   roundId?: string;
+  prompt?: { title: string; sides: [string, string] };
   endsAt: string;
   eligible: string[];
   votes: Record<string, "0" | "1" | null>;

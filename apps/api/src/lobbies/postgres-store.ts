@@ -50,10 +50,24 @@ export function createPostgresPrivateLobbyStore(
       const entity = await orm.em.fork().findOne(PrivateLobbyEntity, { id });
       return entity ? toRecord(entity) : undefined;
     },
-    async updateState(id, expectedState, state, roundEndsAt, voting, roundId) {
+    async updateState(
+      id,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      roundId,
+      expectedRoundId,
+    ) {
       const updated = await orm.em.fork().nativeUpdate(
         PrivateLobbyEntity,
-        { id, state: expectedState },
+        {
+          id,
+          state: expectedState,
+          ...(expectedRoundId !== undefined
+            ? { roundId: expectedRoundId }
+            : {}),
+        },
         {
           state,
           ...(roundId !== undefined ? { roundId } : {}),

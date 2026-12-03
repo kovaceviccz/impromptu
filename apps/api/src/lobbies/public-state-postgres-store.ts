@@ -45,10 +45,17 @@ export function createPostgresPublicLobbyStateStore(
       roundEndsAt,
       voting,
       roundId,
+      expectedRoundId,
     ) {
       const updated = await orm.em.fork().nativeUpdate(
         PublicLobbyStateEntity,
-        { topicId, state: expectedState },
+        {
+          topicId,
+          state: expectedState,
+          ...(expectedRoundId !== undefined
+            ? { roundId: expectedRoundId }
+            : {}),
+        },
         {
           state,
           ...(roundId !== undefined ? { roundId } : {}),

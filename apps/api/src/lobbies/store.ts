@@ -37,6 +37,7 @@ export interface PrivateLobbyStore {
     roundEndsAt?: Date | null,
     voting?: Voting | null,
     roundId?: string,
+    expectedRoundId?: string | null,
   ): Promise<boolean>;
   delete(id: string): Promise<void>;
   dueRounds(now: Date): Promise<PrivateLobbyRecord[]>;
@@ -96,9 +97,23 @@ export function createMemoryPrivateLobbyStore(
     async findById(id) {
       return lobbies.get(id);
     },
-    async updateState(id, expectedState, state, roundEndsAt, voting, roundId) {
+    async updateState(
+      id,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      roundId,
+      expectedRoundId,
+    ) {
       const lobby = lobbies.get(id);
-      if (!lobby || lobby.state !== expectedState) return false;
+      if (
+        !lobby ||
+        lobby.state !== expectedState ||
+        (expectedRoundId !== undefined &&
+          (lobby.roundId ?? null) !== expectedRoundId)
+      )
+        return false;
       lobbies.set(id, {
         ...lobby,
         state,

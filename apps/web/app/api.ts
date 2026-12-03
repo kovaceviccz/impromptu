@@ -109,7 +109,7 @@ export async function joinTopic(topicId: string, input: JoinInput) {
 
 export async function endRound(
   topicId: string,
-  input: { lobbyId: string; token: string },
+  input: { lobbyId: string; token: string; roundId: string },
 ) {
   const response = await postJson(
     apiContract.endRound.path.replace(":topicId", encodeURIComponent(topicId)),

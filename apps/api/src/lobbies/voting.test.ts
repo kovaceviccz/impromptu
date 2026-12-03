@@ -100,3 +100,71 @@ it("keeps results hidden until the authoritative voting deadline", () => {
     winningSide: 0,
   });
 });
+
+describe.each(["private", "public"] as const)(
+  "%s round transitions",
+  (kind) => {
+    it("rejects delayed transitions even when the new round has the same phase", async () => {
+      const privateStore = createMemoryPrivateLobbyStore([
+        {
+          id: "lobby",
+          topicId: "topic",
+          state: "DEBATE_IN_PROGRESS",
+          roundId: "new-round",
+          creatorIdentity: "host",
+          codeHash: null,
+          createdAt: new Date(),
+          expiresAt: null,
+        },
+      ]);
+      const publicStore = createMemoryPublicLobbyStateStore([
+        {
+          topicId: "lobby",
+          hostIdentity: "host",
+          state: "DEBATE_IN_PROGRESS",
+          roundId: "new-round",
+        },
+      ]);
+      const store = kind === "private" ? privateStore : publicStore;
+      const read = () =>
+        kind === "private"
+          ? privateStore.findById("lobby")
+          : publicStore.find("lobby");
+      expect(
+        await store.updateState(
+          "lobby",
+          "DEBATE_IN_PROGRESS",
+          "VOTING",
+          undefined,
+          undefined,
+          undefined,
+          "old-round",
+        ),
+      ).toBe(false);
+      expect((await read())?.state).toBe("DEBATE_IN_PROGRESS");
+      expect(
+        await store.updateState(
+          "lobby",
+          "DEBATE_IN_PROGRESS",
+          "VOTING",
+          undefined,
+          undefined,
+          undefined,
+          "new-round",
+        ),
+      ).toBe(true);
+      expect(
+        await store.updateState(
+          "lobby",
+          "VOTING",
+          "ENDED",
+          undefined,
+          undefined,
+          undefined,
+          "old-round",
+        ),
+      ).toBe(false);
+      expect((await read())?.state).toBe("VOTING");
+    });
+  },
+);

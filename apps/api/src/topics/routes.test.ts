@@ -1298,6 +1298,7 @@ describe("ending rounds", () => {
         id: lobbyId,
         topicId: "dream-cheating",
         state: "DEBATE_IN_PROGRESS",
+        roundId: "00000000-0000-4000-8000-000000000008",
         creatorIdentity,
         codeHash: "test",
         createdAt: new Date(),
@@ -1308,6 +1309,29 @@ describe("ending rounds", () => {
     const app = await testApp(livekit.gateway, store);
     return { app, store, ...livekit };
   }
+  it("rejects an end request for a previous round without changing the active round", async () => {
+    const { app, store } = await activeLobby();
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/end-round",
+      payload: {
+        lobbyId,
+        token: creatorIdentity,
+        roundId: "00000000-0000-4000-8000-000000000007",
+      },
+    });
+    expect(response.statusCode).toBe(409);
+    expect((await store.findById(lobbyId))?.state).toBe("DEBATE_IN_PROGRESS");
+    expect((await store.findById(lobbyId))?.voting).toBeUndefined();
+    const status = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/participants",
+      payload: { lobbyId, token: creatorIdentity },
+    });
+    expect(status.json().roundId).toBe("00000000-0000-4000-8000-000000000008");
+    expect(status.json().completedRounds).toEqual([]);
+  });
+
   it("persists the timer chosen when starting and prevents manual ending", async () => {
     const { app, store, active } = await activeLobby();
     await store.updateState(lobbyId, "DEBATE_IN_PROGRESS", "WAITING");
@@ -1346,7 +1370,11 @@ describe("ending rounds", () => {
         await app.inject({
           method: "POST",
           url: "/api/topics/dream-cheating/end-round",
-          payload: { lobbyId, token: creatorIdentity },
+          payload: {
+            lobbyId,
+            token: creatorIdentity,
+            roundId: "00000000-0000-4000-8000-000000000008",
+          },
         })
       ).statusCode,
     ).toBe(409);
@@ -1358,7 +1386,11 @@ describe("ending rounds", () => {
       app.inject({
         method: "POST",
         url: "/api/topics/dream-cheating/end-round",
-        payload: { lobbyId, token },
+        payload: {
+          lobbyId,
+          token,
+          roundId: "00000000-0000-4000-8000-000000000008",
+        },
       });
     expect((await send("someone-else")).statusCode).toBe(403);
     expect((await store.findById(lobbyId))?.state).toBe("DEBATE_IN_PROGRESS");
@@ -1385,7 +1417,11 @@ describe("ending rounds", () => {
     const response = await app.inject({
       method: "POST",
       url: "/api/topics/dream-cheating/end-round",
-      payload: { lobbyId, token: creatorIdentity },
+      payload: {
+        lobbyId,
+        token: creatorIdentity,
+        roundId: "00000000-0000-4000-8000-000000000008",
+      },
     });
     expect(response.statusCode).toBe(409);
     await store.updateState(
@@ -1416,7 +1452,11 @@ describe("ending rounds", () => {
         await app.inject({
           method: "POST",
           url: "/api/topics/dream-cheating/end-round",
-          payload: { lobbyId, token: creatorIdentity },
+          payload: {
+            lobbyId,
+            token: creatorIdentity,
+            roundId: "00000000-0000-4000-8000-000000000008",
+          },
         })
       ).statusCode,
     ).toBe(200);
@@ -1498,6 +1538,7 @@ describe("ending rounds", () => {
           id: lobbyId,
           topicId: "dream-cheating",
           state: "DEBATE_IN_PROGRESS",
+          roundId: "00000000-0000-4000-8000-000000000008",
           creatorIdentity,
           codeHash: "test",
           createdAt: new Date(),
@@ -1531,7 +1572,11 @@ describe("ending rounds", () => {
           await app.inject({
             method: "POST",
             url: "/api/topics/dream-cheating/end-round",
-            payload: { lobbyId, token: creatorIdentity },
+            payload: {
+              lobbyId,
+              token: creatorIdentity,
+              roundId: "00000000-0000-4000-8000-000000000008",
+            },
           })
         ).statusCode,
       ).toBe(200);
@@ -1572,6 +1617,23 @@ describe("ending rounds", () => {
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({
           state: "ENDED",
+          completedRounds: [
+            {
+              lobbyId,
+              roundId: voting.roundId,
+              prompt: voting.prompt!.title,
+              sides: voting.prompt!.sides,
+              debaters: [
+                { identity: "side-0-account", name: "First", votes: counts[0] },
+                {
+                  identity: "side-1-account",
+                  name: "Second",
+                  votes: counts[1],
+                },
+              ],
+              winningSide,
+            },
+          ],
           results: {
             debaters: [
               { name: "First", votes: counts[0] },
@@ -1583,6 +1645,105 @@ describe("ending rounds", () => {
       }
     },
   );
+
+  it("recovers finalization after a restart without duplicating saved history or statistics", async () => {
+    const livekit = fakeLiveKit();
+    const roundId = "00000000-0000-4000-8000-000000000008";
+    const store = createMemoryPrivateLobbyStore([
+      {
+        id: lobbyId,
+        topicId: "dream-cheating",
+        state: "VOTING",
+        roundId,
+        creatorIdentity,
+        codeHash: "private",
+        createdAt: new Date(),
+        expiresAt: null,
+        voting: {
+          roundId,
+          endsAt: new Date(0).toISOString(),
+          eligible: [],
+          votes: {},
+          prompt: { title: "Saved topic", sides: ["Yes", "No"] },
+          debaters: { "0": "ada", "1": "grace" },
+          debaterNames: { "0": "Ada", "1": "Grace" },
+        },
+      },
+    ]);
+    const debateResults = createMemoryDebateResultStore();
+    const complete = vi.spyOn(debateResults, "completeRound");
+    vi.spyOn(store, "updateState").mockResolvedValueOnce(false);
+    const first = await testApp(livekit.gateway, store, { debateResults });
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1), {
+      timeout: 2500,
+    });
+    await first.close();
+    expect((await store.findById(lobbyId))?.state).toBe("VOTING");
+    expect(await debateResults.roundsFor(lobbyId)).toHaveLength(1);
+    await testApp(livekit.gateway, store, { debateResults });
+    await vi.waitFor(
+      async () => expect((await store.findById(lobbyId))?.state).toBe("ENDED"),
+      { timeout: 2500 },
+    );
+    expect(await debateResults.roundsFor(lobbyId)).toHaveLength(1);
+    expect((await debateResults.roundsFor(lobbyId))[0]).toMatchObject({
+      prompt: "Saved topic",
+      winningSide: null,
+    });
+    await expect(debateResults.statisticsFor("ada")).resolves.toMatchObject({
+      totalDebates: 1,
+      wins: 0,
+      losses: 0,
+    });
+  });
+
+  it("requires room-scoped access for private history and excludes it from public listings", async () => {
+    const { store } = await activeLobby();
+    const livekit = fakeLiveKit();
+    vi.spyOn(livekit.gateway, "verifyParticipantToken").mockImplementation(
+      async (token, room) =>
+        token === "private-session" && room === `debate-${lobbyId}`
+          ? creatorIdentity
+          : undefined,
+    );
+    const debateResults = createMemoryDebateResultStore();
+    await debateResults.completeRound({
+      lobbyId,
+      roundId: "saved-round",
+      prompt: "Private topic",
+      sides: ["Yes", "No"],
+      debaters: [
+        { identity: null, name: "First", votes: 0 },
+        { identity: null, name: "Second", votes: 0 },
+      ],
+      winningSide: null,
+      completedAt: "2026-11-17T12:00:00.000Z",
+    });
+    const history = vi.spyOn(debateResults, "roundsFor");
+    const app = await testApp(livekit.gateway, store, { debateResults });
+    for (const token of ["other-room-session", "expired-session"]) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/topics/dream-cheating/participants",
+        payload: { lobbyId, token },
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    expect(history).not.toHaveBeenCalled();
+    const authorized = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/participants",
+      payload: { lobbyId, token: "private-session" },
+    });
+    expect(authorized.json().completedRounds).toHaveLength(1);
+    expect(authorized.json().completedRounds[0].prompt).toBe("Private topic");
+    for (const url of ["/api/topics", "/api/lobbies/public"]) {
+      const listing = await app.inject({ method: "GET", url });
+      expect(listing.statusCode).toBe(200);
+      expect(listing.body).not.toContain("Private topic");
+      expect(listing.body).not.toContain("completedRounds");
+    }
+  });
 
   it("marks spectators joining during voting ineligible and restricts their token", async () => {
     const { store } = await activeLobby();
@@ -1782,7 +1943,7 @@ describe.each(["starter", "created"] as const)(
           await app.inject({
             method: "POST",
             url: `/api/topics/${id}/end-round`,
-            payload: { lobbyId: id, token: "viewer" },
+            payload: { lobbyId: id, token: "viewer", roundId: startedRoundId },
           })
         ).statusCode,
       ).toBe(200);
@@ -1807,6 +1968,21 @@ describe.each(["starter", "created"] as const)(
         async () => expect((await read())?.state).toBe("ENDED"),
         { timeout: 2500 },
       );
+      const history = await debateResults.roundsFor(id);
+      expect(history).toHaveLength(1);
+      expect(history[0]).toMatchObject({
+        lobbyId: id,
+        roundId: startedRoundId,
+        prompt: next.prompt!.title,
+        sides: next.prompt!.sides,
+        winningSide: 0,
+      });
+      const savedStatus = await app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/participants`,
+        payload: { lobbyId: id, token: "viewer" },
+      });
+      expect(savedStatus.json().completedRounds).toEqual(history);
       await expect(
         debateResults.statisticsFor("a1000000-0000-4000-8000-000000000001"),
       ).resolves.toMatchObject({ totalDebates: 2, wins: 2 });

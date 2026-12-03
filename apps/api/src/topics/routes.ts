@@ -269,7 +269,11 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     }
   }
 
-  async function finishRound(lobbyId: string, publicLobby: boolean) {
+  async function finishRound(
+    lobbyId: string,
+    publicLobby: boolean,
+    expectedRoundId: string | null,
+  ) {
     const store = publicLobby
       ? options.publicLobbyState
       : options.privateLobbies;
@@ -279,13 +283,24 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     const current = publicLobby
       ? await options.publicLobbyState.find(lobbyId)
       : await findLobby(lobbyId);
+    if (
+      !current ||
+      current.state !== "DEBATE_IN_PROGRESS" ||
+      (current.roundId ?? null) !== expectedRoundId
+    )
+      return false;
+    const topic = await resolveTopic(
+      "creatorIdentity" in current ? current.topicId : lobbyId,
+    );
+    if (!topic) return false;
     const updated = await store.updateState(
       lobbyId,
       "DEBATE_IN_PROGRESS",
       "VOTING",
       undefined,
       {
-        roundId: current?.roundId ?? randomUUID(),
+        roundId: current.roundId ?? randomUUID(),
+        prompt: { title: topic.title, sides: topic.sides },
         endsAt: new Date(Date.now() + 30_000).toISOString(),
         eligible: participants
           .filter((p) => p.role === "spectator")
@@ -309,6 +324,8 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             ]),
         ),
       },
+      undefined,
+      expectedRoundId,
     );
     if (!updated) return false;
     publishPublicChange();
@@ -328,22 +345,61 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     publicLobby: boolean,
     voting: NonNullable<PrivateLobbyRecord["voting"]>,
   ) {
-    const [side0Votes, side1Votes] = votingSummary(voting).voteCounts;
-    const winningSide =
-      side0Votes === side1Votes ? null : side0Votes > side1Votes ? 0 : 1;
-    await options.debateResults.recordResults(
-      voting.roundId ?? lobbyId,
-      Object.entries(voting.debaters ?? {}).flatMap(([side, accountId]) =>
-        accountId && (side === "0" || side === "1")
-          ? [{ accountId, sideIndex: side === "0" ? 0 : 1 }]
-          : [],
-      ),
-      winningSide,
-    );
     const store = publicLobby
       ? options.publicLobbyState
       : options.privateLobbies;
-    if (!(await store.updateState(lobbyId, "VOTING", "ENDED"))) return false;
+    const current = publicLobby
+      ? await options.publicLobbyState.find(lobbyId)
+      : await findLobby(lobbyId);
+    if (
+      !current ||
+      current.state !== "VOTING" ||
+      current.voting?.roundId !== voting.roundId ||
+      Date.now() < Date.parse(voting.endsAt)
+    )
+      return false;
+    const topic =
+      voting.prompt ??
+      (await resolveTopic(
+        "creatorIdentity" in current ? current.topicId : lobbyId,
+      ));
+    if (!topic) return false;
+    const { voteCounts, results } = votingSummary(voting);
+    if (!results) return false;
+    // Summary and account statistics commit together. If the phase update fails,
+    // the timer can safely retry this idempotent write after a restart.
+    await options.debateResults.completeRound({
+      lobbyId,
+      roundId: voting.roundId ?? lobbyId,
+      prompt: topic.title,
+      sides: topic.sides,
+      completedAt: new Date(voting.endsAt).toISOString(),
+      debaters: [
+        {
+          identity: voting.debaters?.["0"] ?? null,
+          name: results.debaters[0].name,
+          votes: voteCounts[0],
+        },
+        {
+          identity: voting.debaters?.["1"] ?? null,
+          name: results.debaters[1].name,
+          votes: voteCounts[1],
+        },
+      ],
+      winningSide: results.winningSide,
+    });
+    if (
+      !(await store.updateState(
+        lobbyId,
+        "VOTING",
+        "ENDED",
+        undefined,
+        undefined,
+        undefined,
+        current.roundId ?? null,
+      ))
+    )
+      return false;
     publishPublicChange();
     try {
       await options.livekit.updateRoomMetadata(`debate-${lobbyId}`, "ENDED");
@@ -361,9 +417,9 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     checkingTimers = true;
     void (async () => {
       for (const lobby of await options.privateLobbies.dueRounds(new Date()))
-        await finishRound(lobby.id, false);
+        await finishRound(lobby.id, false, lobby.roundId ?? null);
       for (const lobby of await options.publicLobbyState.dueRounds(new Date()))
-        await finishRound(lobby.topicId, true);
+        await finishRound(lobby.topicId, true, lobby.roundId ?? null);
       for (const lobby of await options.privateLobbies.dueVotes(new Date())) {
         if (lobby.voting) await finalizeVoting(lobby.id, false, lobby.voting);
       }
@@ -476,11 +532,15 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return reply
           .code(403)
           .send({ message: "Only the lobby creator can end the round." });
-      if (lobby.roundEndsAt || lobby.state !== "DEBATE_IN_PROGRESS")
+      if (
+        (lobby.roundId ?? null) !== request.body.roundId ||
+        lobby.roundEndsAt ||
+        lobby.state !== "DEBATE_IN_PROGRESS"
+      )
         return reply
           .code(409)
           .send({ message: "This round cannot be ended manually." });
-      if (!(await finishRound(lobbyId, publicLobby)))
+      if (!(await finishRound(lobbyId, publicLobby, request.body.roundId)))
         return reply
           .code(409)
           .send({ message: "This round has already ended." });
@@ -1082,43 +1142,35 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return reply
           .code(401)
           .send({ message: "Your room session expired. Rejoin the lobby." });
-      let hostIdentity: string | null = null;
-      let state: JoinResult["state"] = "WAITING";
-      if (topic.record || lobbyId !== topic.id) {
-        const lobby = topic.record ?? (await findLobby(lobbyId));
-        if (
-          lobby?.topicId !== topic.id ||
+      const lobby =
+        !topic.record && lobbyId === topic.id
+          ? await options.publicLobbyState.find(lobbyId)
+          : await findLobby(lobbyId);
+      if (
+        (topic.record || lobbyId !== topic.id) &&
+        (!lobby ||
+          !("creatorIdentity" in lobby) ||
+          lobby.topicId !== topic.id ||
           (topic.record && lobbyId !== topic.id) ||
-          (lobby.expiresAt && lobby.expiresAt <= new Date())
-        ) {
-          return reply.code(404).send({ message: "Lobby not found" });
-        }
-        hostIdentity = lobby.creatorIdentity;
-        state = lobby.state;
-      } else {
-        const lobby = await options.publicLobbyState.find(topic.id);
-        hostIdentity = lobby?.hostIdentity ?? null;
-        state = lobby?.state ?? "WAITING";
+          (lobby.expiresAt && lobby.expiresAt <= new Date()))
+      ) {
+        return reply.code(404).send({ message: "Lobby not found" });
       }
       try {
         const participants = await options.livekit.listParticipants(
           `debate-${lobbyId}`,
         );
         return {
-          ...votingSummary(
-            (lobbyId === topic.id && !topic.record
-              ? await options.publicLobbyState.find(topic.id)
-              : await findLobby(lobbyId)
-            )?.voting,
-            identity,
-          ),
-          hostIdentity,
-          state,
-          roundEndsAt:
-            (lobbyId === topic.id && !topic.record
-              ? (await options.publicLobbyState.find(topic.id))?.roundEndsAt
-              : (await findLobby(lobbyId))?.roundEndsAt
-            )?.toISOString() ?? null,
+          ...votingSummary(lobby?.voting, identity),
+          roundId: lobby?.roundId ?? lobby?.voting?.roundId ?? null,
+          completedRounds: await options.debateResults.roundsFor(lobbyId),
+          hostIdentity: lobby
+            ? "creatorIdentity" in lobby
+              ? lobby.creatorIdentity
+              : lobby.hostIdentity
+            : null,
+          state: lobby?.state ?? "WAITING",
+          roundEndsAt: lobby?.roundEndsAt?.toISOString() ?? null,
           participants: [
             ...new Map(
               participants.map((participant) => [

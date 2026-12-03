@@ -25,6 +25,7 @@ export interface PublicLobbyStateStore {
     roundEndsAt?: Date | null,
     voting?: Voting | null,
     roundId?: string,
+    expectedRoundId?: string | null,
   ): Promise<boolean>;
   dueRounds(now: Date): Promise<PublicLobbyState[]>;
   dueVotes(now: Date): Promise<PublicLobbyState[]>;
@@ -72,9 +73,16 @@ export function createMemoryPublicLobbyStateStore(
       roundEndsAt,
       voting,
       roundId,
+      expectedRoundId,
     ) {
       const current = states.get(topicId);
-      if (!current || current.state !== expectedState) return false;
+      if (
+        !current ||
+        current.state !== expectedState ||
+        (expectedRoundId !== undefined &&
+          (current.roundId ?? null) !== expectedRoundId)
+      )
+        return false;
       states.set(topicId, {
         ...current,
         state,

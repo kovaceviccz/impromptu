@@ -1,3 +1,4 @@
+import { completedRoundSchema } from "../lobbies/history.js";
 import { z } from "zod";
 
 import { healthSchema } from "../health/contract.js";
@@ -254,6 +255,7 @@ export const votingSummarySchema = z.strictObject({
 });
 
 export const roomParticipantsResultSchema = z.strictObject({
+  completedRounds: z.array(completedRoundSchema).optional(),
   ...votingSummarySchema.partial().shape,
   roundEndsAt: z.string().nullable().optional(),
   hostIdentity: z.string().nullable(),
@@ -307,7 +309,7 @@ export const topicContracts = {
     method: "POST",
     path: "/api/topics/:topicId/end-round",
     params: topicParamsSchema,
-    body: leaveBodySchema,
+    body: leaveBodySchema.extend({ roundId: z.uuid() }),
     response: startDebateResultSchema,
     errors: {
       401: errorSchema,
