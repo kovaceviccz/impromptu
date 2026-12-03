@@ -520,6 +520,11 @@ describe("DebateExperience", () => {
     );
     setAttributes.mockClear();
 
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /No: dreams are involuntary.*0/ }),
+      ).toBeEnabled(),
+    );
     fireEvent.click(
       screen.getByRole("button", { name: /No: dreams are involuntary.*0/ }),
     );
@@ -799,7 +804,6 @@ describe("DebateExperience", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
 
     const room = screen.getByTestId("livekit-room");
     expect(room).toHaveAttribute("data-video", "true");
@@ -863,8 +867,8 @@ describe("DebateExperience", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
 
+    fireEvent.click(screen.getByRole("button", { name: "Invite people" }));
     const copyButton = screen.getByRole("button", {
       name: "Copy lobby code ABCD23",
     });
@@ -1047,7 +1051,7 @@ describe("Participant roster", () => {
     token: "debater-token",
   };
 
-  it("requires creator setup before connecting and keeps the timer choice for starting", async () => {
+  it("connects immediately and keeps round settings in a stable dialog", async () => {
     const creator = {
       ...spectatorJoin,
       isCreator: true,
@@ -1068,24 +1072,20 @@ describe("Participant roster", () => {
         <DebateExperience join={creator} />
       </MemoryRouter>,
     );
-    expect(
-      screen.getByRole("dialog", { name: "How should this round end?" }),
-    ).toBeVisible();
-    expect(screen.queryByTestId("livekit-room")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Start Debate" })).toBeNull();
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    expect(screen.getByRole("dialog")).toBeVisible();
-    fireEvent.change(screen.getByRole("combobox", { name: "End round by" }), {
+    expect(screen.getByTestId("livekit-room")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Round settings" }));
+    fireEvent.change(screen.getByLabelText("End round by", { exact: true }), {
       target: { value: "timer" },
     });
     fireEvent.change(
       screen.getByRole("spinbutton", { name: "Round duration in minutes" }),
       { target: { value: "10" } },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTestId("livekit-room")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Start Debate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start debate" }));
     await waitFor(() =>
       expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
         lobbyId: creator.lobbyId,
@@ -1167,7 +1167,7 @@ describe("Participant roster", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Waiting for others to join...")).toBeVisible();
+    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
 
     unmount();
     render(
@@ -1179,7 +1179,7 @@ describe("Participant roster", () => {
     );
 
     expect(
-      screen.queryByText("Waiting for others to join..."),
+      screen.queryByText("Waiting for the host to start."),
     ).not.toBeInTheDocument();
   });
 
@@ -1210,25 +1210,25 @@ describe("Participant roster", () => {
       },
     ];
     startDebateRequest.mockResolvedValue({ state: "DEBATE_IN_PROGRESS" });
+    getParticipants.mockResolvedValue({
+      hostIdentity: creator.participantIdentity,
+      state: "WAITING",
+      roundId: null,
+      participants: [],
+    });
     const view = render(
       <MemoryRouter>
         <DebateExperience join={creator} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
 
-    const start = screen.getByRole("button", { name: "Start Debate" });
-    expect(start).toBeDisabled();
-    expect(
-      screen.queryByText("Waiting for others to join..."),
-    ).not.toBeInTheDocument();
-
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeDisabled();
     roomState.participants = [
       ...roomState.participants,
       {
         attributes: {},
-        identity: "spectator-guest",
-        name: "Spectator guest",
+        identity: "viewer",
+        name: "Viewer",
         permissions: { canPublish: false },
       },
     ];
@@ -1237,9 +1237,11 @@ describe("Participant roster", () => {
         <DebateExperience join={creator} />
       </MemoryRouter>,
     );
-
-    expect(screen.getByRole("button", { name: "Start Debate" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Start Debate" }));
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeEnabled();
+    expect(
+      screen.queryByText("Waiting for the host to start."),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start debate" }));
     expect(await screen.findByText("Debate in progress ...")).toBeVisible();
     expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
       roundId: null,
@@ -1254,13 +1256,13 @@ describe("Participant roster", () => {
         <DebateExperience join={spectatorJoin} />
       </MemoryRouter>,
     );
-    expect(screen.getByText("Waiting for others to join...")).toBeVisible();
+    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
 
     await broadcastPhase("DEBATE_IN_PROGRESS");
 
     expect(screen.getByText("Debate in progress ...")).toBeVisible();
     expect(
-      screen.queryByText("Waiting for others to join..."),
+      screen.queryByText("Waiting for the host to start."),
     ).not.toBeInTheDocument();
   });
 
@@ -1468,7 +1470,7 @@ describe("Participant roster", () => {
       </MemoryRouter>,
     );
     await broadcastPhase("WAITING");
-    expect(screen.getByText("Waiting for others to join...")).toBeVisible();
+    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
     await broadcastPhase("VOTING");
     const choice = screen.getByRole("button", {
       name: /No: dreams are involuntary/,
@@ -1591,8 +1593,7 @@ describe("Participant roster", () => {
         <DebateExperience join={publicHost} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
-    expect(screen.getByRole("button", { name: "Start Debate" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeDisabled();
 
     unmount();
     const guest: JoinResult = {
@@ -1604,8 +1605,8 @@ describe("Participant roster", () => {
         <DebateExperience join={guest} />
       </MemoryRouter>,
     );
-    expect(screen.queryByRole("button", { name: "Start Debate" })).toBeNull();
-    expect(screen.getByText("Waiting for others to join...")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Start debate" })).toBeNull();
+    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
   });
 
   function roster() {
@@ -1644,10 +1645,11 @@ describe("Participant roster", () => {
       { initialEntries: ["/debates/dream-cheating"] },
     );
     render(<RouterProvider router={router} />);
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
+    fireEvent.click(screen.getByRole("button", { name: "Invite people" }));
     expect(
       screen.getByRole("button", { name: "Copy lobby code ABCD2345" }),
     ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(within(roster().debaters).getByText("Host")).toBeVisible();
     expect(screen.getByTestId("livekit-room")).toHaveAttribute(
       "data-token",
@@ -1758,7 +1760,6 @@ describe("Participant roster", () => {
         />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
     const rows = within(roster().spectators).getAllByRole("listitem");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent("Spectator (you)Host");
@@ -2079,7 +2080,6 @@ describe("Participant roster", () => {
         <DebateExperience join={privateJoin} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
     fireEvent.click(
       within(roster().debaters).getByRole("button", {
         name: /Debate.*No: dreams are involuntary/,
@@ -2098,9 +2098,11 @@ describe("Participant roster", () => {
     );
     expect(within(roster().debaters).getByText("Host")).toBeVisible();
     expect(leaveRoom).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Invite people" }));
     expect(
       screen.getByRole("button", { name: "Copy lobby code ABCD2345" }),
     ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
   });
 
   it("changes role inside a private lobby and keeps the creator's code", async () => {
@@ -2122,7 +2124,6 @@ describe("Participant roster", () => {
         <DebateExperience join={privateJoin} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Continue to lobby" }));
 
     fireEvent.click(
       within(roster().debaters).getByRole("button", {
@@ -2150,9 +2151,11 @@ describe("Participant roster", () => {
       "private-lobby-id",
       "spectator-token",
     );
+    fireEvent.click(screen.getByRole("button", { name: "Invite people" }));
     expect(
       screen.getByRole("button", { name: "Copy lobby code ABCD2345" }),
     ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
   });
 });
 
@@ -2312,7 +2315,9 @@ describe("Camera and microphone preview", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Check Camera & Mic" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Camera and microphone settings" }),
+    );
     expect(getUserMedia).toHaveBeenCalledWith(
       expect.objectContaining({ audio: true, video: expect.anything() }),
     );
@@ -2337,7 +2342,9 @@ describe("Camera and microphone preview", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Check Camera & Mic" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Camera and microphone settings" }),
+    );
     expect(
       await screen.findByText("Camera and microphone access was blocked"),
     ).toBeVisible();
@@ -2358,13 +2365,13 @@ describe("Camera and microphone preview", () => {
       </MemoryRouter>,
     );
     expect(
-      screen.queryByRole("button", { name: "Check Camera & Mic" }),
+      screen.queryByRole("button", { name: "Camera and microphone settings" }),
     ).toBeNull();
   });
 });
 
 describe("Participant roles", () => {
-  it("gives debaters and spectators distinct labels and colors", () => {
+  it("labels the separate debater and spectator rosters", () => {
     render(
       <MemoryRouter>
         <DebateExperience
@@ -2392,9 +2399,9 @@ describe("Participant roles", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Participants/ }));
     const debaters = screen.getByRole("region", { name: /^Debaters/ });
     const spectators = screen.getByRole("region", { name: /^Spectators/ });
-    expect(within(debaters).getByText("Debaters")).toHaveClass("bg-violet-100");
-    expect(within(spectators).getByText("Spectators")).toHaveClass(
-      "bg-sky-100",
+    expect(within(debaters).getByRole("heading")).toHaveTextContent("Debaters");
+    expect(within(spectators).getByRole("heading")).toHaveTextContent(
+      "Spectators",
     );
     expect(
       within(debaters).getByText("Debater guest").closest("li"),
@@ -2507,9 +2514,13 @@ describe("preparing the next round", () => {
     expect(screen.getByText("10 minute timer")).toBeVisible();
     expect(screen.getByTestId("livekit-room")).toBe(room);
     expect(screen.getByText("Keep this conversation")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Invite people" }));
     expect(
       screen.getByRole("button", { name: "Copy lobby code ABC123" }),
     ).toBeVisible();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+    );
     expect(room).toHaveAttribute("data-token", host.token);
     expect(room).toHaveAttribute("data-connect", "true");
     expect(leaveRoom).not.toHaveBeenCalled();
@@ -2522,7 +2533,7 @@ describe("preparing the next round", () => {
       screen.getByRole("spinbutton", { name: "Round duration in minutes" }),
       { target: { value: "15" } },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.getByText("15 minute timer")).toBeVisible();
     expect(screen.getByTestId("livekit-room")).toBe(room);
     expect(screen.getByText("Keep this conversation")).toBeVisible();
@@ -2595,8 +2606,8 @@ describe("preparing the next round", () => {
     await act(async () => {
       for (const listener of roomState.metadataListeners) listener("WAITING");
     });
-    expect(screen.getByRole("button", { name: "Start Debate" })).toBeVisible();
-    expect(screen.getByText("Waiting for others to join...")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeVisible();
+    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
     expect(screen.getAllByTestId("livekit-room")).toEqual(rooms);
     const activeStatus = {
       ...waitingStatus,
@@ -2612,7 +2623,7 @@ describe("preparing the next round", () => {
       for (const listener of roomState.metadataListeners) listener("WAITING");
     });
     expect(screen.getAllByText("Debate in progress ...")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Start Debate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start debate" })).toBeNull();
   });
 
   it("ignores a delayed end response after the host has prepared the next round", async () => {
@@ -2642,7 +2653,7 @@ describe("preparing the next round", () => {
       for (const listener of roomState.metadataListeners) listener("WAITING");
     });
     await act(async () => finish({ state: "VOTING" }));
-    expect(screen.getByRole("button", { name: "Start Debate" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeVisible();
     expect(screen.queryByText("Audience voting is open")).toBeNull();
   });
 
@@ -2688,7 +2699,7 @@ describe("preparing the next round", () => {
     expect(screen.queryByText("Your vote was received.")).toBeNull();
     expect(screen.queryByText("Submitting vote…")).toBeNull();
     expect(screen.getByText("0 spectator votes")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Start Debate" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeVisible();
   });
 
   it("does not offer preparation before results are finalized or to a non-host", async () => {

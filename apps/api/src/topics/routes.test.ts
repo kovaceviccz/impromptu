@@ -36,6 +36,7 @@ const debaterInput = {
 
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
+  vi.useRealTimers();
 });
 
 function fakeLiveKit(
@@ -97,12 +98,16 @@ async function testApp(
   livekit: LiveKitGateway,
   privateLobbies: PrivateLobbyStore = createMemoryPrivateLobbyStore(),
   options: {
+    mail?: import("../mail/delivery.js").MailDelivery;
+    publicOrigin?: string;
     publicLobbyState?: PublicLobbyStateStore;
     accounts?: AccountStore;
     debateResults?: DebateResultStore;
   } = {},
 ) {
   const app = await buildApp({
+    mail: options.mail,
+    publicOrigin: options.publicOrigin,
     publicLobbyState: options.publicLobbyState,
     accounts: options.accounts ?? createMemoryAccountStore(),
     debateResults: options.debateResults ?? createMemoryDebateResultStore(),
@@ -555,7 +560,7 @@ describe("API contracts", () => {
     const topics = apiContract.topics.response.parse(response.json());
 
     expect(response.statusCode).toBe(200);
-    expect(topics).toHaveLength(20);
+    expect(topics).toHaveLength(9);
     expect(new Set(topicPresets.map((topic) => topic.category))).toEqual(
       new Set(["Philosophy", "Society", "Sports", "Music", "Entertainment"]),
     );
@@ -565,6 +570,7 @@ describe("API contracts", () => {
       title: "Can you cheat in a dream?",
       sides: ["Yes: intention still matters", "No: dreams are involuntary"],
       category: "Philosophy",
+      tags: ["Open-minded"],
       sideAvailability: [false, true],
       debaterCount: 1,
       spectatorCount: 2,
@@ -714,15 +720,6 @@ describe("API contracts", () => {
         })
       ).json(),
     );
-    const fourth = apiContract.join.response.parse(
-      (
-        await app.inject({
-          method: "POST",
-          url: "/api/topics/dream-cheating/join",
-          payload: { intent: "spectator" },
-        })
-      ).json(),
-    );
     active.set("debate-dream-cheating", [
       {
         displayName: first.displayName,
@@ -741,12 +738,6 @@ describe("API contracts", () => {
         identity: third.participantIdentity,
         role: "debater",
         sideIndex: 1,
-      },
-      {
-        displayName: fourth.displayName,
-        identity: fourth.participantIdentity,
-        role: "spectator",
-        sideIndex: null,
       },
     ]);
 
@@ -774,6 +765,49 @@ describe("API contracts", () => {
     );
     expect(status.hostIdentity).toBe(second.participantIdentity);
     expect(status.state).toBe("WAITING");
+
+    const connectedDebaters = active.get("debate-dream-cheating")!;
+    expect(
+      connectedDebaters.every((participant) => participant.role === "debater"),
+    ).toBe(true);
+    active.set("debate-dream-cheating", connectedDebaters.slice(0, 1));
+    const missingDebater = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/start",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: second.participantIdentity,
+        roundId: null,
+      },
+    });
+    expect(missingDebater.statusCode).toBe(409);
+    active.set("debate-dream-cheating", connectedDebaters);
+    const nonHost = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/start",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: third.participantIdentity,
+        roundId: null,
+      },
+    });
+    expect(nonHost.statusCode).toBe(403);
+    const missingSpectator = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/start",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: second.participantIdentity,
+        roundId: null,
+      },
+    });
+    expect(missingSpectator.statusCode).toBe(409);
+    connectedDebaters.push({
+      identity: "spectator",
+      displayName: "Viewer",
+      role: "spectator",
+      sideIndex: null,
+    });
 
     const started = await app.inject({
       method: "POST",
@@ -1289,6 +1323,79 @@ describe("LiveKit grants", () => {
   );
 });
 
+describe("deadline scheduling", () => {
+  it("does not query idle stores after recovering deadlines once", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const store = createMemoryPrivateLobbyStore();
+    const publicStore = createMemoryPublicLobbyStateStore();
+    const checks = [
+      vi.spyOn(store, "dueRounds"),
+      vi.spyOn(store, "dueVotes"),
+      vi.spyOn(publicStore, "dueRounds"),
+      vi.spyOn(publicStore, "dueVotes"),
+    ];
+    const app = await testApp(fakeLiveKit().gateway, store, {
+      publicLobbyState: publicStore,
+    });
+    await app.ready();
+    for (const check of checks) expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    for (const check of checks) expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers public voting after restart and retries a failed deadline", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const publicStore = createMemoryPublicLobbyStateStore([
+      {
+        topicId: "dream-cheating",
+        hostIdentity: "host",
+        state: "VOTING",
+        voting: {
+          roundId: "recovered-round",
+          endsAt: new Date(Date.now() - 1000).toISOString(),
+          eligible: [],
+          votes: {},
+        },
+      },
+    ]);
+    const update = vi
+      .spyOn(publicStore, "updateState")
+      .mockRejectedValueOnce(new Error("temporary database failure"));
+    const app = await testApp(fakeLiveKit().gateway, undefined, {
+      publicLobbyState: publicStore,
+    });
+    await app.ready();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await publicStore.find("dream-cheating"))?.state).toBe("VOTING");
+    expect(update).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await publicStore.find("dream-cheating"))?.state).toBe("ENDED");
+    expect(update).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels recovered timers when the API closes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const publicStore = createMemoryPublicLobbyStateStore([
+      {
+        topicId: "dream-cheating",
+        hostIdentity: "host",
+        state: "DEBATE_IN_PROGRESS",
+        roundEndsAt: new Date(Date.now() + 60_000),
+      },
+    ]);
+    const find = vi.spyOn(publicStore, "find");
+    const app = await testApp(fakeLiveKit().gateway, undefined, {
+      publicLobbyState: publicStore,
+    });
+    await app.ready();
+    await app.close();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(find).not.toHaveBeenCalled();
+  });
+});
+
 describe("ending rounds", () => {
   const lobbyId = "a5ca122c-e3a2-4dc3-aa8a-8a3c9aac5215";
   const creatorIdentity = "892203fc-0be5-43cb-a4ae-383bf226e947";
@@ -1419,6 +1526,7 @@ describe("ending rounds", () => {
     expect(status.json().state).toBe("VOTING");
   });
   it("rejects manual ending for timed rounds and automatically ends expired deadlines", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { app, store } = await activeLobby(new Date(Date.now() + 60_000));
     const response = await app.inject({
       method: "POST",
@@ -1430,16 +1538,8 @@ describe("ending rounds", () => {
       },
     });
     expect(response.statusCode).toBe(409);
-    await store.updateState(
-      lobbyId,
-      "DEBATE_IN_PROGRESS",
-      "DEBATE_IN_PROGRESS",
-      new Date(0),
-    );
-    await vi.waitFor(
-      async () => expect((await store.findById(lobbyId))?.state).toBe("VOTING"),
-      { timeout: 2500 },
-    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await store.findById(lobbyId))?.state).toBe("VOTING");
   });
 
   it("opens a 30-second voting window and rejects stale submissions after closing", async () => {
@@ -1537,6 +1637,7 @@ describe("ending rounds", () => {
   ])(
     "finalizes results consistently for both clients with totals $counts",
     async ({ votes, counts, winningSide, wins, losses }) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const debateResults = createMemoryDebateResultStore();
       const livekit = fakeLiveKit();
       const store = createMemoryPrivateLobbyStore([
@@ -1593,11 +1694,8 @@ describe("ending rounds", () => {
         votes,
       });
 
-      await vi.waitFor(
-        async () =>
-          expect((await store.findById(lobbyId))?.state).toBe("ENDED"),
-        { timeout: 2500 },
-      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await store.findById(lobbyId))?.state).toBe("ENDED");
       await expect(
         debateResults.statisticsFor("side-0-account"),
       ).resolves.toMatchObject({
@@ -1680,13 +1778,15 @@ describe("ending rounds", () => {
     const complete = vi.spyOn(debateResults, "completeRound");
     vi.spyOn(store, "updateState").mockResolvedValueOnce(false);
     const first = await testApp(livekit.gateway, store, { debateResults });
+    await first.ready();
     await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1), {
       timeout: 2500,
     });
     await first.close();
     expect((await store.findById(lobbyId))?.state).toBe("VOTING");
     expect(await debateResults.roundsFor(lobbyId)).toHaveLength(1);
-    await testApp(livekit.gateway, store, { debateResults });
+    const restarted = await testApp(livekit.gateway, store, { debateResults });
+    await restarted.ready();
     await vi.waitFor(
       async () => expect((await store.findById(lobbyId))?.state).toBe("ENDED"),
       { timeout: 2500 },
@@ -1891,6 +1991,7 @@ describe.each(["starter", "created"] as const)(
     }
 
     it("reopens after both debaters leave and starts the next round with fresh voting", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const { id, voting, app, livekit, read, card, debateResults, expire } =
         await completedLobby();
       await debateResults.recordResults(
@@ -1991,10 +2092,8 @@ describe.each(["starter", "created"] as const)(
       expect(next.votes).toEqual({});
       expect(next.eligible).toContain("viewer");
       await expire();
-      await vi.waitFor(
-        async () => expect((await read())?.state).toBe("ENDED"),
-        { timeout: 2500 },
-      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await read())?.state).toBe("ENDED");
       const history = await debateResults.roundsFor(id);
       expect(history).toHaveLength(2);
       expect(history[1]).toMatchObject({
@@ -2201,6 +2300,7 @@ describe.each(["starter", "public", "private"] as const)(
     });
 
     it("supports three further rounds and rejects delayed preparation and start requests", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const { id, app, store, read, prepare, debateResults } = await fixture();
       let previousRoundId = initialRoundId;
       for (let round = 0; round < 3; round++) {
@@ -2232,10 +2332,8 @@ describe.each(["starter", "public", "private"] as const)(
           "DEBATE_IN_PROGRESS",
           new Date(0),
         );
-        await vi.waitFor(
-          async () => expect((await read())?.state).toBe("VOTING"),
-          { timeout: 2500 },
-        );
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect((await read())?.state).toBe("VOTING");
         const voting = (await read())!.voting!;
         expect(voting.votes).toEqual({});
         expect(voting.eligible).toContain("host");
@@ -2243,10 +2341,8 @@ describe.each(["starter", "public", "private"] as const)(
           ...voting,
           endsAt: new Date(Date.now() - 1).toISOString(),
         });
-        await vi.waitFor(
-          async () => expect((await read())?.state).toBe("ENDED"),
-          { timeout: 2500 },
-        );
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await read())?.state).toBe("ENDED");
         previousRoundId = started.roundId!;
       }
       expect(await debateResults.roundsFor(id)).toHaveLength(4);
@@ -2258,3 +2354,180 @@ describe.each(["starter", "public", "private"] as const)(
     }, 12000);
   },
 );
+
+describe("invitation links", () => {
+  it.each(["public", "private"] as const)(
+    "joins %s invitations as a guest and rejects forged or closed invitations",
+    async (visibility) => {
+      const livekit = fakeLiveKit();
+      const app = await testApp(livekit.gateway);
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/topics",
+        payload: {
+          name: `Invitation ${visibility}`,
+          sides: ["Yes", "No"],
+          category: "Society",
+          visibility,
+          displayName: "Host",
+          intent: "spectator",
+        },
+      });
+      const host = apiContract.createLobby.response.parse(created.json());
+      livekit.active.set(`debate-${host.lobbyId}`, [
+        {
+          identity: host.participantIdentity,
+          displayName: "Host",
+          role: "spectator",
+          sideIndex: null,
+        },
+      ]);
+      const copied = await app.inject({
+        method: "POST",
+        url: `/api/topics/${host.topicId}/invitation`,
+        payload: { lobbyId: host.lobbyId, token: host.token },
+      });
+      expect(copied.statusCode).toBe(200);
+      const url = new URL(
+        apiContract.invitation.response.parse(copied.json()).url,
+      );
+      const invitation = new URLSearchParams(url.hash.slice(1)).get(
+        "invitation",
+      )!;
+      const preview = await app.inject({
+        method: "POST",
+        url: `/api/topics/${host.topicId}/invitation-preview`,
+        payload: { invitation },
+      });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json().title).toBe(`Invitation ${visibility}`);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/api/topics/${host.topicId}/invitation-preview`,
+            payload: { invitation: `${invitation}x` },
+          })
+        ).statusCode,
+      ).toBe(404);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/api/topics/${host.topicId}/join`,
+            payload: { intent: "spectator", invitation },
+          })
+        ).statusCode,
+      ).toBe(200);
+      const first = await app.inject({
+        method: "POST",
+        url: `/api/topics/${host.topicId}/join`,
+        payload: {
+          intent: "debater",
+          displayName: "Guest",
+          sideIndex: 0,
+          invitation,
+        },
+      });
+      expect(first.statusCode).toBe(200);
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/api/topics/${host.topicId}/join`,
+            payload: {
+              intent: "debater",
+              displayName: "Another",
+              sideIndex: 0,
+              invitation,
+            },
+          })
+        ).statusCode,
+      ).toBe(409);
+      await app.inject({
+        method: "POST",
+        url: `/api/topics/${host.topicId}/close`,
+        payload: { lobbyId: host.lobbyId, token: host.token },
+      });
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/api/topics/${host.topicId}/invitation-preview`,
+            payload: { invitation },
+          })
+        ).statusCode,
+      ).toBe(404);
+    },
+  );
+});
+
+it("validates and limits host email invitations without allowing another participant to send them", async () => {
+  const livekit = fakeLiveKit();
+  let failing = false;
+  const sent: import("../mail/delivery.js").Email[] = [];
+  const app = await testApp(livekit.gateway, createMemoryPrivateLobbyStore(), {
+    publicOrigin: "https://example.test",
+    mail: {
+      async send(message) {
+        if (failing) throw new Error("Delivery unavailable");
+        sent.push(message);
+      },
+    },
+  });
+  const host = apiContract.createLobby.response.parse(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/topics",
+        payload: {
+          name: "Email invitation",
+          sides: ["Yes", "No"],
+          category: "Society",
+          visibility: "private",
+          displayName: "Host",
+          intent: "spectator",
+        },
+      })
+    ).json(),
+  );
+  livekit.active.set(`debate-${host.lobbyId}`, [
+    {
+      identity: host.participantIdentity,
+      displayName: "Host",
+      role: "spectator",
+      sideIndex: null,
+    },
+    {
+      identity: "guest",
+      displayName: "Guest",
+      role: "spectator",
+      sideIndex: null,
+    },
+  ]);
+  const send = (token: string, email: string) =>
+    app.inject({
+      method: "POST",
+      url: `/api/topics/${host.topicId}/invitation`,
+      payload: { lobbyId: host.lobbyId, token, email },
+    });
+  expect((await send(host.token, "invalid-address")).statusCode).toBe(400);
+  expect((await send("guest", "teacher@example.test")).statusCode).toBe(403);
+  expect(sent).toHaveLength(0);
+  failing = true;
+  expect((await send(host.token, "failure@example.test")).statusCode).toBe(503);
+  failing = false;
+  const outcomes = [];
+  for (let i = 0; i < 9; i++)
+    outcomes.push(
+      (await send(host.token, `teacher${i}@example.test`)).statusCode,
+    );
+  expect(outcomes).toEqual(Array.from({ length: 9 }, () => 200));
+  expect((await send(host.token, "one-more@example.test")).statusCode).toBe(
+    429,
+  );
+  expect(sent).toHaveLength(9);
+  expect(sent[0]!.text).toContain(host.topicTitle);
+  expect(sent[0]!.text).toContain("No account is required.");
+  expect(sent[0]!.text).toContain("https://example.test/invite/");
+});

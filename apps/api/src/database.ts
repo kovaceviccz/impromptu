@@ -16,6 +16,7 @@ export async function openDatabase(databaseUrl: string) {
   return MikroORM.init({
     clientUrl: databaseUrl,
     driverOptions: {
+      connectionTimeoutMillis: 5000,
       ssl:
         sslMode === "require" ||
         sslMode === "verify-ca" ||
