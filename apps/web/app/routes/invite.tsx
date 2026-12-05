@@ -122,8 +122,8 @@ function InvitationDetails({
                   className={
                     "grid min-w-0 grid-rows-[1fr_auto_auto] gap-3 rounded-lg p-3 sm:p-5 " +
                     (index === 0
-                      ? "bg-emerald-50 text-emerald-900"
-                      : "bg-red-50 text-red-900")
+                      ? "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-100"
+                      : "bg-red-50 text-red-900 dark:bg-red-950/60 dark:text-red-100")
                   }
                   key={position}
                 >

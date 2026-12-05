@@ -10,6 +10,8 @@ export class AccountEntity {
   passwordHash!: string;
   resetHash!: string | null;
   resetExpiresAt!: Date | null;
+  avatarIcon!: string | null;
+  avatarColor!: string | null;
   createdAt!: Date;
 }
 
@@ -50,6 +52,18 @@ export const AccountSchema = new EntitySchema<AccountEntity>({
       type: "string",
       fieldName: "password_hash",
       columnType: "text",
+    },
+    avatarIcon: {
+      type: "string",
+      fieldName: "avatar_icon",
+      columnType: "text",
+      nullable: true,
+    },
+    avatarColor: {
+      type: "string",
+      fieldName: "avatar_color",
+      columnType: "text",
+      nullable: true,
     },
     createdAt: {
       type: Date,

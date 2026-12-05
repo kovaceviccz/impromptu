@@ -1171,14 +1171,18 @@ export function TopicList({
                   <section
                     className={
                       "flex min-w-0 flex-col gap-4 px-4 pt-4 pb-4 sm:px-7 sm:pt-7 " +
-                      (sideIndex === 0 ? "bg-emerald-50" : "bg-red-50")
+                      (sideIndex === 0
+                        ? "bg-emerald-50 dark:bg-emerald-950/60"
+                        : "bg-red-50 dark:bg-red-950/60")
                     }
                     key={side}
                   >
                     <h3
                       className={
                         "font-editorial text-xl leading-snug font-semibold sm:text-2xl " +
-                        (sideIndex === 0 ? "text-emerald-800" : "text-red-800")
+                        (sideIndex === 0
+                          ? "text-emerald-800 dark:text-emerald-200"
+                          : "text-red-800 dark:text-red-200")
                       }
                     >
                       {side}

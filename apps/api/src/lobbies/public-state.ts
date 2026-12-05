@@ -1,11 +1,13 @@
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
+import type { SpeakingTurns } from "../topics/turns.js";
 
 export type PublicLobbyState = {
   topicId: string;
   hostIdentity: string | null;
   state: LobbyState;
   roundEndsAt?: Date | null;
+  turns?: SpeakingTurns | null;
   voting?: Voting | null;
 };
 
@@ -23,6 +25,7 @@ export interface PublicLobbyStateStore {
     state: LobbyState,
     roundEndsAt?: Date | null,
     voting?: Voting | null,
+    turns?: SpeakingTurns | null,
   ): Promise<boolean>;
   dueRounds(now: Date): Promise<PublicLobbyState[]>;
   dueVotes(now: Date): Promise<PublicLobbyState[]>;
@@ -62,7 +65,14 @@ export function createMemoryPublicLobbyStateStore(
       states.set(topicId, { ...current, hostIdentity: identity });
       return true;
     },
-    async updateState(topicId, expectedState, state, roundEndsAt, voting) {
+    async updateState(
+      topicId,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      turns,
+    ) {
       const current = states.get(topicId);
       if (!current || current.state !== expectedState) return false;
       states.set(topicId, {
@@ -70,6 +80,7 @@ export function createMemoryPublicLobbyStateStore(
         state,
         ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
         ...(voting !== undefined ? { voting } : {}),
+        ...(turns !== undefined ? { turns } : {}),
       });
       return true;
     },

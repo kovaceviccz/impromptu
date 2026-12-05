@@ -4,6 +4,11 @@ set -eu
 deploy_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$deploy_root"
 database_env=$(mktemp)
+# See scripts/ci.sh: Docker on Windows cannot read Git Bash's /tmp paths.
+if command -v cygpath >/dev/null 2>&1; then
+  export MSYS_NO_PATHCONV=1
+  database_env=$(cygpath -m "$database_env")
+fi
 chmod 600 "$database_env"
 for name in POSTGRES_PASSWORD PRODUCTION_DATABASE_PASSWORD STAGING_DATABASE_PASSWORD; do
   printf '%s=%s\n' "$name" "$(openssl rand -hex 24)" >> "$database_env"

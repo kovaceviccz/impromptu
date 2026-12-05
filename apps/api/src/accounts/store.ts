@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
+import type { Avatar } from "./avatar.js";
 import type { Account } from "./contract.js";
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -27,6 +28,10 @@ export interface AccountStore {
   ): Promise<
     { account: Account } | { duplicates: DuplicateField[] } | undefined
   >;
+  updateAvatar(
+    accountId: string,
+    avatar: Avatar,
+  ): Promise<{ account: Account } | undefined>;
   saveReset(
     accountId: string,
     tokenHash: string,
@@ -60,6 +65,7 @@ export function newAccount(input: NewAccount) {
       displayName: input.username,
       username: input.username,
       email: input.email,
+      avatar: null,
       createdAt: new Date().toISOString(),
     } satisfies Account,
     usernameKey: input.username.toLowerCase(),
@@ -129,6 +135,13 @@ export function createMemoryAccountStore(): AccountStore {
         email: input.email,
       };
       accounts.set(accountId, { ...stored, account, usernameKey });
+      return { account };
+    },
+    async updateAvatar(accountId, avatar) {
+      const stored = accounts.get(accountId);
+      if (!stored) return undefined;
+      const account = { ...stored.account, avatar };
+      accounts.set(accountId, { ...stored, account });
       return { account };
     },
     async saveReset(accountId, tokenHash, expiresAt) {

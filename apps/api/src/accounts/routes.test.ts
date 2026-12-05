@@ -147,6 +147,7 @@ describe("registration", () => {
       displayName: "ada_lovelace",
       username: "ada_lovelace",
       email: "ada@example.com",
+      avatar: null,
       createdAt: expect.any(String),
     });
     const cookie = response.cookies.find(({ name }) => name === SESSION_COOKIE);
@@ -393,6 +394,70 @@ describe("sessions", () => {
 });
 
 describe("account management", () => {
+  it("saves a chosen avatar and carries it into lobbies", async () => {
+    const app = await testApp();
+    const cookies = sessionCookie(await register(app));
+    const join = (withCookies?: Record<string, string>) =>
+      app.inject({
+        method: "POST",
+        url: "/api/topics/dream-cheating/join",
+        cookies: withCookies,
+        payload: { intent: "spectator" },
+      });
+
+    expect(
+      apiContract.join.response.parse((await join(cookies)).json()).avatar,
+    ).toBeNull();
+
+    const response = await app.inject({
+      method: "PUT",
+      url: apiContract.updateAvatar.path,
+      cookies,
+      payload: { icon: "turtle", color: "emerald" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(
+      apiContract.updateAvatar.response.parse(response.json()).account.avatar,
+    ).toEqual({ icon: "turtle", color: "emerald" });
+
+    const session = await app.inject({
+      method: "GET",
+      url: apiContract.session.path,
+      cookies,
+    });
+    expect(session.json().account.avatar).toEqual({
+      icon: "turtle",
+      color: "emerald",
+    });
+    expect(
+      apiContract.join.response.parse((await join(cookies)).json()).avatar,
+    ).toEqual({ icon: "turtle", color: "emerald" });
+    expect(
+      apiContract.join.response.parse((await join()).json()).avatar,
+    ).toBeNull();
+  });
+
+  it("rejects unknown avatars and anonymous avatar changes", async () => {
+    const app = await testApp();
+    const cookies = sessionCookie(await register(app));
+
+    const unknown = await app.inject({
+      method: "PUT",
+      url: apiContract.updateAvatar.path,
+      cookies,
+      payload: { icon: "dragon", color: "emerald" },
+    });
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json().fieldErrors).toHaveProperty("icon");
+
+    const anonymous = await app.inject({
+      method: "PUT",
+      url: apiContract.updateAvatar.path,
+      payload: { icon: "cat", color: "navy" },
+    });
+    expect(anonymous.statusCode).toBe(401);
+  });
+
   it("updates the signed-in account and preserves its session", async () => {
     const app = await testApp();
     const cookies = sessionCookie(await register(app));

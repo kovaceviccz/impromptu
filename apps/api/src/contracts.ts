@@ -19,6 +19,8 @@ export {
   loginBodySchema,
   registerBodySchema,
   updateAccountBodySchema,
+  updateAvatarBodySchema,
+  type UpdateAvatarInput,
   type Account,
   type AccountStatistics,
   type FormError,
@@ -26,10 +28,30 @@ export {
   type RegisterInput,
   type UpdateAccountInput,
 } from "./accounts/contract.js";
+export {
+  AVATAR_ATTRIBUTE,
+  avatarColors,
+  avatarIcons,
+  parseAvatar,
+  type Avatar,
+  type AvatarColor,
+  type AvatarIcon,
+} from "./accounts/avatar.js";
+export {
+  speakingTurnAt,
+  turnLengthOptions,
+  DEFAULT_TURN_SECONDS,
+  type SpeakingTurn,
+  type SpeakingTurns,
+} from "./topics/turns.js";
 export { type LobbyState } from "./lobbies/contract.js";
 export {
   errorSchema,
   chatMessageSchema,
+  reactionEmojis,
+  reactionSchema,
+  type Reaction,
+  type ReactionEmoji,
   joinBodySchema,
   joinResultSchema,
   lobbyCreateBodySchema,

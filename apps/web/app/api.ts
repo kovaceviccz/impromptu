@@ -10,6 +10,8 @@ import {
   type RegisterInput,
   type StartDebateInput,
   type UpdateAccountInput,
+  type UpdateAvatarInput,
+  type ReactionEmoji,
 } from "@impromptu/api/contracts";
 
 export class ApiError extends Error {
@@ -201,6 +203,18 @@ export async function updateAccount(input: UpdateAccountInput) {
   return readResponse(response, apiContract.updateAccount.response);
 }
 
+export async function updateAvatar(input: UpdateAvatarInput) {
+  const response = await fetch(apiContract.updateAvatar.path, {
+    method: apiContract.updateAvatar.method,
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(input),
+  });
+  return readResponse(response, apiContract.updateAvatar.response);
+}
+
 export async function deleteAccount() {
   const response = await fetch(apiContract.deleteAccount.path, {
     method: apiContract.deleteAccount.method,
@@ -254,6 +268,24 @@ export async function sendRoomChatMessage(input: {
     );
   }
   return chatMessageSchema.parse(await response.json());
+}
+
+export async function sendRoomReaction(input: {
+  topicId: string;
+  lobbyId: string;
+  token: string;
+  emoji: ReactionEmoji;
+}) {
+  const path = apiContract.sendReaction.path.replace(
+    ":topicId",
+    encodeURIComponent(input.topicId),
+  );
+  const response = await postJson(path, {
+    lobbyId: input.lobbyId,
+    token: input.token,
+    emoji: input.emoji,
+  });
+  return readResponse(response, apiContract.sendReaction.response);
 }
 
 export async function submitVote(

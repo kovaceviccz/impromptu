@@ -17,7 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, type ReactNode, useState } from "react";
 import {
   MemoryRouter,
   createMemoryRouter,
@@ -87,6 +87,7 @@ const {
   getParticipants,
   sendChat,
   updateChat,
+  sendReaction,
   startDebateRequest,
   endRoundRequest,
   submitVoteRequest,
@@ -112,8 +113,12 @@ const {
     chatCallback: undefined as
       | ((message: { payload: Uint8Array }) => void)
       | undefined,
+    reactionCallback: undefined as
+      | ((message: { payload: Uint8Array }) => void)
+      | undefined,
   },
   getParticipants: vi.fn<typeof import("../api").getRoomParticipants>(),
+  sendReaction: vi.fn<typeof import("../api").sendRoomReaction>(),
   leaveRoom:
     vi.fn<
       (topicId: string, lobbyId: string, token: string) => Promise<unknown>
@@ -163,6 +168,12 @@ beforeEach(() => {
   localMedia.setCameraEnabled.mockResolvedValue();
   localMedia.setMicrophoneEnabled.mockResolvedValue();
   roomState.chatCallback = undefined;
+  roomState.reactionCallback = undefined;
+  sendReaction.mockImplementation(async ({ emoji }) => ({
+    id: crypto.randomUUID(),
+    emoji,
+    senderIdentity: "spectator-id",
+  }));
   getParticipants.mockResolvedValue({
     hostIdentity: null,
     state: "WAITING",
@@ -192,6 +203,7 @@ vi.mock("../api", async (importOriginal) => ({
   getRoomParticipants: getParticipants,
   sendRoomChatMessage: sendChat,
   updateRoomChatMessage: updateChat,
+  sendRoomReaction: sendReaction,
 }));
 
 vi.mock("@livekit/components-react", async () => {
@@ -244,10 +256,18 @@ vi.mock("@livekit/components-react", async () => {
       </video>
     ),
     useDataChannel: (
-      _topic: string,
+      topic: string,
       onMessage: (message: { payload: Uint8Array }) => void,
     ) => {
       useEffect(() => {
+        if (topic === "impromptu.reaction") {
+          roomState.reactionCallback = onMessage;
+          return () => {
+            if (roomState.reactionCallback === onMessage) {
+              roomState.reactionCallback = undefined;
+            }
+          };
+        }
         roomState.chatCallback = onMessage;
         onMessage({
           payload: new TextEncoder().encode(
@@ -265,7 +285,7 @@ vi.mock("@livekit/components-react", async () => {
             roomState.chatCallback = undefined;
           }
         };
-      }, [onMessage]);
+      }, [onMessage, topic]);
       return {
         isSending: false,
         message: undefined,
@@ -310,6 +330,9 @@ vi.mock("@livekit/components-react", async () => {
     useTracks: () => [
       {
         participant: { identity: "debater-id" },
+        publication: {
+          track: { mediaStreamTrack: { label: "Test Camera" } },
+        },
       },
     ],
   };
@@ -318,7 +341,10 @@ vi.mock("@livekit/components-react", async () => {
 import Debate, {
   clientAction,
   DebateExperience,
+  Reactions,
   RoundCountdown,
+  TurnTimer,
+  useSpeakingTurn,
 } from "./debate";
 import { recalledRoom, rememberRoom, roomPreferences } from "../room-session";
 
@@ -1083,6 +1109,7 @@ describe("Participant roster", () => {
         lobbyId: creator.lobbyId,
         token: creator.token,
         durationSeconds: 600,
+        turnSeconds: 60,
       }),
     );
   });
@@ -1195,7 +1222,14 @@ describe("Participant roster", () => {
         permissions: { canPublish: true },
       },
     ];
-    startDebateRequest.mockResolvedValue({ state: "DEBATE_IN_PROGRESS" });
+    startDebateRequest.mockImplementation(async () => {
+      getParticipants.mockResolvedValue({
+        hostIdentity: creator.participantIdentity,
+        state: "DEBATE_IN_PROGRESS",
+        participants: [],
+      });
+      return { state: "DEBATE_IN_PROGRESS" };
+    });
     render(
       <MemoryRouter>
         <DebateExperience join={creator} />
@@ -1211,6 +1245,7 @@ describe("Participant roster", () => {
     expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
       lobbyId: creator.lobbyId,
       token: creator.token,
+      turnSeconds: 60,
     });
   });
 
@@ -2147,6 +2182,29 @@ describe("Debate media", () => {
     expect(tile.getByTestId("video-track")).toBeVisible();
   });
 
+  it("says the camera has no picture instead of connecting forever", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <MemoryRouter>
+          <DebateExperience join={debaterJoin} />
+        </MemoryRouter>,
+      );
+      const tile = within(firstTile());
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(tile.queryByText("Connecting…")).toBeNull();
+      expect(tile.getByRole("status")).toHaveTextContent(
+        "No picture from Test Camera.",
+      );
+      fireEvent.playing(tile.getByTestId("video-track"));
+      expect(tile.queryByRole("status")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows Connecting… while the room has not connected yet", () => {
     roomState.connection = "connecting";
     render(
@@ -2494,5 +2552,406 @@ describe("chat message tools", () => {
       ),
     );
     expect(screen.queryByText("Their correction")).not.toBeInTheDocument();
+  });
+});
+
+const storyJoin: JoinResult = {
+  lobbyId: "dream-cheating",
+  state: "DEBATE_IN_PROGRESS",
+  topicId: "dream-cheating",
+  topicTitle: "Can you cheat in a dream?",
+  sides: ["Yes: intention still matters", "No: dreams are involuntary"],
+  participantIdentity: "spectator-id",
+  displayName: "Test spectator",
+  role: "spectator",
+  sideIndex: null,
+  isCreator: false,
+  hostIdentity: null,
+  livekitUrl: "ws://localhost:7880",
+  token: "spectator-token",
+};
+const storyDebaters: MockParticipant[] = [
+  {
+    attributes: {},
+    identity: "spectator-id",
+    name: "Test spectator",
+    permissions: { canPublish: false },
+  },
+  {
+    attributes: { "debate.side": "0" },
+    identity: "debater-id",
+    name: "Ada",
+    permissions: { canPublish: true },
+  },
+  {
+    attributes: { "debate.side": "1" },
+    identity: "other-debater-id",
+    name: "Grace",
+    permissions: { canPublish: true },
+  },
+];
+
+function tileFor(side: string) {
+  return screen.getByRole("heading", { name: side }).closest("article")!;
+}
+
+describe("Speaking turns", () => {
+  function TurnHarness({ startedAt }: { startedAt: string }) {
+    const [turns] = useState(() => ({ startedAt, turnSeconds: 15 }));
+    const turn = useSpeakingTurn(turns);
+    return turn ? <TurnTimer join={storyJoin} turn={turn} /> : null;
+  }
+
+  it("counts down each second, turns red for the last ten, then shows time's up", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-11-26T12:00:00Z");
+    vi.setSystemTime(start);
+    roomState.participants = storyDebaters;
+    const view = render(<TurnHarness startedAt={start.toISOString()} />);
+    const timer = () =>
+      screen.getByRole("timer", { name: "Speaking turn time remaining" });
+    const turnPanel = () =>
+      screen.getByRole("region", { name: "Speaking turn" });
+
+    expect(timer()).toHaveTextContent("0:15");
+    expect(turnPanel()).toHaveTextContent("Ada is speaking");
+    expect(turnPanel()).not.toHaveAttribute("data-urgent");
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(timer()).toHaveTextContent("0:14");
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(timer()).toHaveTextContent("0:10");
+    expect(turnPanel()).toHaveAttribute("data-urgent", "true");
+    expect(turnPanel()).toHaveClass("text-red-800");
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(timer()).toHaveTextContent("0:00");
+    expect(timer()).toHaveTextContent("Time's up");
+    expect(turnPanel()).toHaveTextContent("Next: Grace");
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(timer()).toHaveTextContent("0:15");
+    expect(turnPanel()).toHaveTextContent("Grace is speaking");
+    expect(turnPanel()).not.toHaveAttribute("data-urgent");
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["spectator", storyJoin],
+    [
+      "debater",
+      {
+        ...storyJoin,
+        participantIdentity: "debater-id",
+        displayName: "Ada",
+        role: "debater",
+        sideIndex: 0,
+        token: "debater-token",
+      } satisfies JoinResult,
+    ],
+  ] as const)(
+    "highlights the speaking debater for a %s and moves it when time is up",
+    async (_role, join) => {
+      roomState.participants = storyDebaters;
+      getParticipants.mockResolvedValue({
+        hostIdentity: null,
+        state: "DEBATE_IN_PROGRESS",
+        turns: { startedAt: new Date().toISOString(), turnSeconds: 60 },
+        serverTime: Date.now(),
+        participants: [],
+      });
+      const view = render(
+        <MemoryRouter>
+          <DebateExperience join={join} />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() =>
+        expect(tileFor("Yes: intention still matters")).toHaveAttribute(
+          "data-speaking",
+          "true",
+        ),
+      );
+      expect(
+        within(tileFor("Yes: intention still matters")).getByText("Speaking"),
+      ).toBeVisible();
+      expect(tileFor("No: dreams are involuntary")).not.toHaveAttribute(
+        "data-speaking",
+      );
+      expect(
+        screen.getByRole("timer", { name: "Speaking turn time remaining" }),
+      ).toHaveTextContent(/^(1:00|0:59)$/);
+      view.unmount();
+
+      getParticipants.mockResolvedValue({
+        hostIdentity: null,
+        state: "DEBATE_IN_PROGRESS",
+        turns: {
+          startedAt: new Date(Date.now() - 61_000).toISOString(),
+          turnSeconds: 60,
+        },
+        serverTime: Date.now(),
+        participants: [],
+      });
+      render(
+        <MemoryRouter>
+          <DebateExperience join={join} />
+        </MemoryRouter>,
+      );
+      await waitFor(() =>
+        expect(tileFor("No: dreams are involuntary")).toHaveAttribute(
+          "data-speaking",
+          "true",
+        ),
+      );
+      expect(tileFor("Yes: intention still matters")).not.toHaveAttribute(
+        "data-speaking",
+      );
+      expect(
+        screen.getByRole("timer", { name: "Speaking turn time remaining" }),
+      ).toHaveTextContent("Time's up");
+    },
+  );
+
+  it("does not show a turn timer before the debate starts", async () => {
+    getParticipants.mockResolvedValue({
+      hostIdentity: null,
+      state: "WAITING",
+      turns: null,
+      participants: [],
+    });
+    render(
+      <MemoryRouter>
+        <DebateExperience join={{ ...storyJoin, state: "WAITING" }} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getParticipants).toHaveBeenCalled());
+    expect(
+      screen.queryByRole("timer", { name: "Speaking turn time remaining" }),
+    ).toBeNull();
+  });
+
+  it("sends the chosen turn length when the host starts the debate", async () => {
+    const creator = {
+      ...storyJoin,
+      state: "WAITING" as const,
+      hostIdentity: storyJoin.participantIdentity,
+    };
+    roomState.participants = storyDebaters;
+    getParticipants.mockResolvedValue({
+      hostIdentity: creator.hostIdentity,
+      state: "WAITING",
+      participants: [],
+    });
+    startDebateRequest.mockResolvedValue({ state: "DEBATE_IN_PROGRESS" });
+    render(
+      <MemoryRouter>
+        <DebateExperience join={creator} />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Round settings" }));
+    fireEvent.change(await screen.findByLabelText("Speaking turn length"), {
+      target: { value: "90" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start debate" }));
+
+    await waitFor(() =>
+      expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
+        lobbyId: creator.lobbyId,
+        token: creator.token,
+        turnSeconds: 90,
+      }),
+    );
+  });
+});
+
+describe("Spectator reactions", () => {
+  function encodedReaction(id: string, emoji: string) {
+    return {
+      payload: new TextEncoder().encode(
+        JSON.stringify({ id, emoji, senderIdentity: "another-id" }),
+      ),
+    };
+  }
+
+  it("offers the reaction bar to spectators only", () => {
+    const view = render(<Reactions join={storyJoin} />);
+    const bar = screen.getByRole("group", { name: "Send a reaction" });
+    expect(within(bar).getAllByRole("button")).toHaveLength(4);
+    for (const label of ["applause", "fire", "laughing", "thinking"]) {
+      expect(
+        within(bar).getByRole("button", { name: `React with ${label}` }),
+      ).toBeEnabled();
+    }
+    view.unmount();
+
+    render(
+      <Reactions join={{ ...storyJoin, role: "debater", sideIndex: 0 }} />,
+    );
+    expect(screen.queryByRole("group", { name: "Send a reaction" })).toBeNull();
+  });
+
+  it("floats a reaction, allows one per second, and fades it out", async () => {
+    vi.useFakeTimers();
+    render(<Reactions join={storyJoin} />);
+    const layer = screen.getByTestId("reaction-layer");
+    const applause = screen.getByRole("button", {
+      name: "React with applause",
+    });
+
+    await act(async () => {
+      fireEvent.click(applause);
+    });
+    expect(sendReaction).toHaveBeenCalledTimes(1);
+    expect(sendReaction).toHaveBeenCalledWith({
+      emoji: "👏",
+      lobbyId: storyJoin.lobbyId,
+      token: storyJoin.token,
+      topicId: storyJoin.topicId,
+    });
+    expect(within(layer).getAllByText("👏")).toHaveLength(1);
+    expect(within(layer).getByText("👏")).toHaveClass("animate-reaction-float");
+
+    expect(applause).toBeDisabled();
+    await act(async () => {
+      fireEvent.click(applause);
+      fireEvent.click(screen.getByRole("button", { name: "React with fire" }));
+    });
+    expect(sendReaction).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(applause).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "React with fire" }));
+    });
+    expect(sendReaction).toHaveBeenCalledTimes(2);
+    expect(within(layer).getByText("🔥")).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(within(layer).queryByText("👏")).toBeNull();
+    expect(within(layer).getByText("🔥")).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(within(layer).queryByText("🔥")).toBeNull();
+  });
+
+  it("shows reactions sent by others on every participant's screen once", () => {
+    for (const join of [
+      storyJoin,
+      { ...storyJoin, role: "debater" as const, sideIndex: 0 as const },
+    ]) {
+      const view = render(<Reactions join={join} />);
+      act(() => {
+        roomState.reactionCallback?.(
+          encodedReaction("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "🤔"),
+        );
+        roomState.reactionCallback?.(
+          encodedReaction("1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed", "🤔"),
+        );
+        roomState.reactionCallback?.(encodedReaction("not-a-uuid", "🤔"));
+      });
+      expect(
+        within(screen.getByTestId("reaction-layer")).getAllByText("🤔"),
+      ).toHaveLength(1);
+      view.unmount();
+    }
+  });
+});
+
+describe("Participant avatars", () => {
+  it("shows chosen avatars in the participant list and a default for guests", () => {
+    roomState.participants = [
+      ...storyDebaters,
+      {
+        attributes: { "profile.avatar": "cat:amber" },
+        identity: "signed-in-id",
+        name: "Signed in",
+        permissions: { canPublish: false },
+      },
+      {
+        attributes: { "profile.avatar": "nonsense" },
+        identity: "ignored-id",
+        name: "Ignored",
+        permissions: { canPublish: false },
+      },
+    ];
+    render(
+      <MemoryRouter>
+        <DebateExperience
+          join={{
+            ...storyJoin,
+            state: "WAITING",
+            avatar: { icon: "rocket", color: "violet" },
+          }}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /Participants/ }));
+
+    const roster = screen.getByRole("region", { name: "Participants" });
+    const avatarFor = (name: string) =>
+      within(roster)
+        .getByText(name)
+        .closest("li")!
+        .querySelector("[data-avatar]");
+    expect(avatarFor("Signed in")).toHaveAttribute("data-avatar", "cat:amber");
+    expect(avatarFor("Test spectator (you)")).toHaveAttribute(
+      "data-avatar",
+      "rocket:violet",
+    );
+    expect(avatarFor("Ada")).toHaveAttribute("data-avatar", "default");
+    expect(avatarFor("Ignored")).toHaveAttribute("data-avatar", "default");
+  });
+
+  it("shows the sender's avatar next to chat messages", () => {
+    render(
+      <MemoryRouter>
+        <DebateExperience join={storyJoin} />
+      </MemoryRouter>,
+    );
+    act(() => {
+      roomState.chatCallback?.({
+        payload: new TextEncoder().encode(
+          JSON.stringify({
+            id: "c0a80121-7ac0-4e1c-8a3b-4b1d2f1e9a11",
+            message: "Great point",
+            senderIdentity: "another-id",
+            senderName: "Another guest",
+            senderAvatar: { icon: "leaf", color: "emerald" },
+            timestamp: 3,
+          }),
+        ),
+      });
+    });
+
+    const messageAvatar = (text: string) =>
+      screen
+        .getByText(text)
+        .closest("[data-slot=message]")
+        ?.querySelector("[data-avatar]");
+    expect(messageAvatar("Great point")).toHaveAttribute(
+      "data-avatar",
+      "leaf:emerald",
+    );
+    expect(messageAvatar("Hello room")).toHaveAttribute(
+      "data-avatar",
+      "default",
+    );
   });
 });
