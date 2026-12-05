@@ -1,3 +1,8 @@
+import { preparationRoutes } from "./preparation/routes.js";
+import {
+  createMemoryPreparationStore,
+  type PreparationStore,
+} from "./preparation/store.js";
 import httpProxy from "@fastify/http-proxy";
 import type { MailDelivery } from "./mail/delivery.js";
 import { SESSION_COOKIE } from "./accounts/routes.js";
@@ -36,6 +41,7 @@ type BuildAppOptions = {
   mailboxAccountIds?: string[];
   checkDatabase?: () => Promise<void>;
   accounts: AccountStore;
+  preparation?: PreparationStore;
   livekit: LiveKitGateway;
   privateLobbies: PrivateLobbyStore;
   publicLobbyState?: PublicLobbyStateStore;
@@ -69,6 +75,10 @@ export async function buildApp(options: BuildAppOptions) {
 
   await app.register(cookie);
   await app.register(healthRoutes, { checkDatabase: options.checkDatabase });
+  await app.register(preparationRoutes, {
+    accounts: options.accounts,
+    preparation: options.preparation ?? createMemoryPreparationStore(),
+  });
   await app.register(accountRoutes, {
     accounts: options.accounts,
     debateResults,

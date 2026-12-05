@@ -1,3 +1,4 @@
+import { createPostgresPreparationStore } from "./preparation/postgres-store.js";
 import { smtpDelivery } from "./mail/delivery.js";
 import { seedDemoTopics } from "./topics/seed-demo.js";
 import { createPostgresAccountStore } from "./accounts/postgres-store.js";
@@ -39,6 +40,7 @@ const app = await buildApp({
     await pool.query({ text: "select 1", query_timeout: 2000 });
   },
   accounts: createPostgresAccountStore(orm),
+  preparation: createPostgresPreparationStore(orm),
   debateResults: createPostgresDebateResultStore(orm),
   privateLobbies: createPostgresPrivateLobbyStore(orm),
   publicLobbyState: createPostgresPublicLobbyStateStore(orm),

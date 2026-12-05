@@ -1,3 +1,4 @@
+import type { ChatMessage } from "./contract.js";
 import {
   linkEmail,
   SendingLimits,
@@ -100,6 +101,10 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   app,
   options,
 ) => {
+  // Chat is ephemeral, like the LiveKit audience stream. Keep a bounded ownership
+  // ledger for the most recent messages; never trust ownership from the client.
+  const messages = new Map<string, { roomName: string; value: ChatMessage }>();
+  const mutations = new Set<string>();
   const allocation = createRoleAllocator(
     options.livekit,
     options.tokenTtlSeconds,
@@ -1492,6 +1497,11 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           message: "Message could not be sent. Try again.",
         });
       }
+      messages.set(chatMessage.id, { roomName, value: chatMessage });
+      if (messages.size > 10_000) {
+        const oldest = messages.keys().next().value;
+        if (oldest) messages.delete(oldest);
+      }
       return chatMessage;
     },
   );
@@ -1574,6 +1584,102 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         });
       }
       return reaction;
+    },
+  );
+
+  app.post(
+    topicContracts.updateChatMessage.path,
+    {
+      errorHandler(error, _request, reply) {
+        if (error.validation)
+          return reply.code(400).send({
+            message:
+              "Enter a valid message of 1–500 characters and a valid lobby session.",
+          });
+        throw error;
+      },
+      schema: {
+        params: topicContracts.updateChatMessage.params,
+        body: topicContracts.updateChatMessage.body,
+        response: {
+          200: topicContracts.updateChatMessage.response,
+          ...topicContracts.updateChatMessage.errors,
+        },
+      },
+    },
+    async (request, reply) => {
+      const topic = await resolveTopic(request.params.topicId);
+      const { lobbyId, token, action, message } = request.body;
+      if (!topic || topic.id !== lobbyId)
+        return reply.code(404).send({ message: "Lobby not found" });
+      const roomName = `debate-${lobbyId}`;
+      const identity = await options.livekit.verifyParticipantToken(
+        token,
+        roomName,
+      );
+      if (!identity)
+        return reply
+          .code(401)
+          .send({ message: "Your room session expired. Rejoin the lobby." });
+      try {
+        const active = await options.livekit.listParticipants(roomName);
+        if (!active.some((participant) => participant.identity === identity)) {
+          return reply.code(403).send({
+            message: "You must be in this lobby to change a message.",
+          });
+        }
+      } catch {
+        return reply.code(503).send({
+          message: "The message service is temporarily unavailable. Try again.",
+        });
+      }
+      const stored = messages.get(request.params.messageId);
+      if (!stored || stored.roomName !== roomName || stored.value.deleted) {
+        return reply
+          .code(404)
+          .send({ message: "This message is no longer available." });
+      }
+      if (stored.value.senderIdentity !== identity) {
+        return reply
+          .code(403)
+          .send({ message: "You can only change your own messages." });
+      }
+      if (mutations.has(stored.value.id)) {
+        return reply
+          .code(409)
+          .send({ message: "This message is being updated. Try again." });
+      }
+      if (action === "edit") {
+        if (!message)
+          return reply.code(400).send({ message: "Enter a message." });
+        const policy = options.chatPolicy.check(roomName, identity, message);
+        if (!policy.allowed)
+          return reply
+            .code(policy.code === "RATE_LIMITED" ? 429 : 400)
+            .send({ message: policy.message });
+      }
+      const updated: ChatMessage = {
+        ...stored.value,
+        message: action === "delete" ? "[deleted]" : message!,
+        revision: (stored.value.revision ?? 0) + 1,
+        ...(action === "delete" ? { deleted: true } : { edited: true }),
+      };
+      mutations.add(updated.id);
+      try {
+        await options.livekit.broadcastData(
+          roomName,
+          new TextEncoder().encode(JSON.stringify(updated)),
+          CHAT_DATA_TOPIC,
+        );
+        stored.value = updated;
+        return updated;
+      } catch {
+        return reply
+          .code(503)
+          .send({ message: "Message could not be updated. Try again." });
+      } finally {
+        mutations.delete(updated.id);
+      }
     },
   );
 

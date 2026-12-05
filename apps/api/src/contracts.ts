@@ -1,3 +1,11 @@
+import { preparationContracts } from "./preparation/contract.js";
+export {
+  preparationCollectionSchema,
+  preparationNoteSchema,
+  preparationEvidenceSchema,
+  type PreparationKind,
+  type PreparationCollection,
+} from "./preparation/contract.js";
 import { accountContracts } from "./accounts/contract.js";
 import { healthContract } from "./health/contract.js";
 import { topicContracts } from "./topics/contract.js";
@@ -80,5 +88,6 @@ export const PRODUCT = {
 export const apiContract = {
   health: healthContract,
   ...accountContracts,
+  ...preparationContracts,
   ...topicContracts,
 } as const;

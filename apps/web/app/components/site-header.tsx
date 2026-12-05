@@ -1,3 +1,4 @@
+import { PreparationTools } from "./preparation-tools";
 import { PRODUCT, type Account } from "@impromptu/api/contracts";
 import { Link } from "react-router";
 
@@ -8,7 +9,7 @@ import { UserAvatar } from "~/components/user-avatar";
 export function SiteHeader({ account }: { account: Account | null }) {
   return (
     <header className="min-w-0 bg-header">
-      <div className="mx-auto flex h-14 w-full min-w-0 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+      <div className="mx-auto flex min-h-14 w-full min-w-0 max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-2 sm:flex-nowrap sm:gap-3 sm:px-6">
         <Link
           className="shrink-0 font-editorial text-xl font-semibold tracking-tight text-primary"
           to="/"
@@ -17,8 +18,9 @@ export function SiteHeader({ account }: { account: Account | null }) {
         </Link>
         <nav
           aria-label="Account"
-          className="flex min-w-0 items-center gap-1 sm:gap-2"
+          className="flex w-full min-w-0 items-center justify-end gap-1 sm:w-auto sm:gap-2"
         >
+          <PreparationTools />
           <ThemeToggle />
           {account ? (
             <Link
