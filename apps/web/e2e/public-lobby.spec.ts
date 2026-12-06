@@ -125,6 +125,12 @@ test("the host prepares another public round without reconnecting participants",
     await expect(guest).toHaveURL(/\/debates\//);
     await expect(guest.getByRole("heading", { name: title })).toBeVisible();
   }
+  for (const guest of guests)
+    await expect(
+      guest.getByText("No, close it: Not ready", { exact: true }),
+    ).toBeVisible();
+  for (const guest of guests)
+    await guest.getByRole("button", { name: "Ready", exact: true }).click();
   const start = page.getByRole("button", { name: "Start debate", exact: true });
   await expect(start).toBeEnabled();
   const mediaBeforeSettings = await page
@@ -165,12 +171,21 @@ test("the host prepares another public round without reconnecting participants",
       guest.getByRole("region", { name: "Round results" }),
     ).toBeVisible();
     await expect(
-      guest.getByRole("button", { name: "Prepare Next Round" }),
+      guest.getByRole("button", { name: "Continue to Next Round" }),
     ).toHaveCount(0);
   }
   await page
-    .getByRole("button", { name: "Prepare Next Round", exact: true })
+    .getByRole("button", { name: "Continue to Next Round", exact: true })
     .click();
+  await expect(
+    page.getByRole("button", { name: "Start debate", exact: true }),
+  ).toBeDisabled();
+  for (const guest of guests)
+    await expect(
+      guest.getByText("No, close it: Not ready", { exact: true }),
+    ).toBeVisible();
+  for (const guest of guests)
+    await guest.getByRole("button", { name: "Ready", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Start debate", exact: true }),
   ).toBeEnabled();

@@ -3,6 +3,7 @@
 import "@testing-library/jest-dom/vitest";
 
 import type {
+  CompletedRound,
   JoinResult,
   RoundResults,
   SideUnavailableError,
@@ -85,6 +86,8 @@ const {
   startDebateRequest,
   endRoundRequest,
   prepareNextRoundRequest,
+  changePromptRequest,
+  setReadinessRequest,
   submitVoteRequest,
   setAttributes,
   setName,
@@ -93,6 +96,8 @@ const {
   submitVoteRequest: vi.fn<typeof import("../api").submitVote>(),
   endRoundRequest: vi.fn<typeof import("../api").endRound>(),
   prepareNextRoundRequest: vi.fn<typeof import("../api").prepareNextRound>(),
+  setReadinessRequest: vi.fn<typeof import("../api").setDebaterReadiness>(),
+  changePromptRequest: vi.fn<typeof import("../api").changeRoundPrompt>(),
   disconnectRoom: vi.fn<() => Promise<void>>(),
   joinRoom:
     vi.fn<
@@ -105,6 +110,7 @@ const {
     participants: [] as MockParticipant[],
     connection: "connected",
     metadataListeners: new Set<(metadata: string) => void>(),
+    readinessListeners: new Set<(...args: unknown[]) => void>(),
     chatCallback: undefined as
       | ((message: { payload: Uint8Array }) => void)
       | undefined,
@@ -145,6 +151,22 @@ const {
   },
 }));
 
+function readyRoster(roundId: string | null = null) {
+  return {
+    version: "a0000000-0000-4000-8000-000000000001",
+    roundId,
+    debaters: roomState.participants
+      .filter((p) => p.permissions?.canPublish)
+      .map((p) => ({
+        identity: p.identity,
+        displayName: p.name ?? "Debater",
+        sideIndex:
+          p.attributes["debate.side"] === "1" ? (1 as const) : (0 as const),
+        ready: true,
+      })),
+  };
+}
+
 async function broadcastPhase(state: JoinResult["state"]) {
   const previous = await getParticipants.mock.results.at(-1)?.value;
   getParticipants.mockResolvedValue({
@@ -168,6 +190,7 @@ beforeEach(() => {
   roomState.participants = defaultParticipants;
   roomState.connection = "connected";
   roomState.metadataListeners.clear();
+  roomState.readinessListeners.clear();
   localMedia.camera = true;
   localMedia.microphone = true;
   localMedia.setCameraEnabled.mockResolvedValue();
@@ -199,6 +222,8 @@ vi.mock("../api", async (importOriginal) => ({
   startDebate: startDebateRequest,
   endRound: endRoundRequest,
   prepareNextRound: prepareNextRoundRequest,
+  changeRoundPrompt: changePromptRequest,
+  setDebaterReadiness: setReadinessRequest,
   submitVote: submitVoteRequest,
   getRoomParticipants: getParticipants,
   sendRoomChatMessage: sendChat,
@@ -306,12 +331,16 @@ vi.mock("@livekit/components-react", async () => {
         setAttributes,
         setName,
       },
-      on: (event: string, listener: (metadata: string) => void) => {
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        if (event === "dataReceived")
+          roomState.readinessListeners.add(listener);
         if (event === "roomMetadataChanged") {
           roomState.metadataListeners.add(listener);
         }
       },
-      off: (event: string, listener: (metadata: string) => void) => {
+      off: (event: string, listener: (...args: unknown[]) => void) => {
+        if (event === "dataReceived")
+          roomState.readinessListeners.delete(listener);
         if (event === "roomMetadataChanged") {
           roomState.metadataListeners.delete(listener);
         }
@@ -1066,6 +1095,13 @@ describe("Participant roster", () => {
         permissions: { canPublish: true },
       },
     ];
+    getParticipants.mockResolvedValue({
+      hostIdentity: creator.participantIdentity,
+      state: "WAITING",
+      roundId: null,
+      participants: [],
+      readiness: readyRoster(),
+    });
     startDebateRequest.mockResolvedValue({ state: "DEBATE_IN_PROGRESS" });
     render(
       <MemoryRouter>
@@ -1085,6 +1121,11 @@ describe("Participant roster", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByTestId("livekit-room")).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Start debate" }),
+      ).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Start debate" }));
     await waitFor(() =>
       expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
@@ -1215,6 +1256,7 @@ describe("Participant roster", () => {
       state: "WAITING",
       roundId: null,
       participants: [],
+      readiness: readyRoster(),
     });
     const view = render(
       <MemoryRouter>
@@ -1237,7 +1279,11 @@ describe("Participant roster", () => {
         <DebateExperience join={creator} />
       </MemoryRouter>,
     );
-    expect(screen.getByRole("button", { name: "Start debate" })).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Start debate" }),
+      ).toBeEnabled(),
+    );
     expect(
       screen.queryByText("Waiting for the host to start."),
     ).not.toBeInTheDocument();
@@ -2493,12 +2539,12 @@ describe("preparing the next round", () => {
       });
     });
     const prepare = await screen.findByRole("button", {
-      name: "Prepare Next Round",
+      name: "Continue to Next Round",
     });
     fireEvent.click(prepare);
     fireEvent.click(prepare);
     expect(
-      screen.getByRole("button", { name: "Preparing next round…" }),
+      screen.getByRole("button", { name: "Continuing to next round…" }),
     ).toBeDisabled();
     expect(prepareNextRoundRequest).toHaveBeenCalledTimes(1);
     expect(prepareNextRoundRequest).toHaveBeenCalledWith(host.topicId, {
@@ -2509,7 +2555,7 @@ describe("preparing the next round", () => {
     getParticipants.mockResolvedValue(waitingStatus);
     await act(async () => finish());
     expect(
-      screen.queryByRole("button", { name: "Prepare Next Round" }),
+      screen.queryByRole("button", { name: "Continue to Next Round" }),
     ).toBeNull();
     expect(screen.getByText("10 minute timer")).toBeVisible();
     expect(screen.getByTestId("livekit-room")).toBe(room);
@@ -2554,15 +2600,17 @@ describe("preparing the next round", () => {
         <DebateExperience join={host} />
       </MemoryRouter>,
     );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Prepare Next Round" }),
-    );
+    const prepare = await screen.findByRole("button", {
+      name: "Continue to Next Round",
+    });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    fireEvent.click(prepare);
     expect(await screen.findByText("Retry preparation.")).toBeVisible();
     getParticipants.mockResolvedValue(waitingStatus);
     await act(async () => {
       for (const listener of roomState.metadataListeners) listener("WAITING");
     });
-    const retry = screen.getByRole("button", { name: "Retry preparation" });
+    const retry = screen.getByRole("button", { name: "Retry next round" });
     prepareNextRoundRequest.mockResolvedValueOnce({
       state: "WAITING",
       roundId,
@@ -2570,7 +2618,7 @@ describe("preparing the next round", () => {
     fireEvent.click(retry);
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Retry preparation" }),
+        screen.queryByRole("button", { name: "Retry next round" }),
       ).toBeNull(),
     );
     expect(prepareNextRoundRequest).toHaveBeenCalledTimes(2);
@@ -2596,11 +2644,11 @@ describe("preparing the next round", () => {
     const rooms = screen.getAllByTestId("livekit-room");
     expect(
       await screen.findByText(
-        "Waiting for the host to prepare the next round.",
+        "Waiting for the host to continue to the next round.",
       ),
     ).toBeVisible();
     expect(
-      screen.getAllByRole("button", { name: "Prepare Next Round" }),
+      screen.getAllByRole("button", { name: "Continue to Next Round" }),
     ).toHaveLength(1);
     getParticipants.mockResolvedValue(waitingStatus);
     await act(async () => {
@@ -2716,7 +2764,7 @@ describe("preparing the next round", () => {
     );
     await act(async () => {});
     expect(
-      screen.queryByRole("button", { name: "Prepare Next Round" }),
+      screen.queryByRole("button", { name: "Continue to Next Round" }),
     ).toBeNull();
     view.unmount();
     getParticipants.mockResolvedValue(endedStatus);
@@ -2733,11 +2781,474 @@ describe("preparing the next round", () => {
     );
     expect(
       await screen.findByText(
-        "Waiting for the host to prepare the next round.",
+        "Waiting for the host to continue to the next round.",
       ),
     ).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: "Prepare Next Round" }),
+      screen.queryByRole("button", { name: "Continue to Next Round" }),
     ).toBeNull();
+  });
+});
+
+describe("lobby round history", () => {
+  const join: JoinResult = {
+    lobbyId: "history-lobby",
+    topicId: "dream-cheating",
+    topicTitle: "Current prompt",
+    sides: ["Current side A", "Current side B"],
+    participantIdentity: "spectator-id",
+    displayName: "Viewer",
+    role: "spectator",
+    sideIndex: null,
+    livekitUrl: "ws://localhost:7880",
+    token: "history-session",
+    state: "WAITING",
+    isCreator: false,
+    hostIdentity: "host",
+    visibility: "public",
+  };
+  const first: CompletedRound = {
+    lobbyId: join.lobbyId,
+    roundId: "round-1",
+    prompt: "Should cities ban cars?",
+    sides: ["For the ban", "Against the ban"],
+    debaters: [
+      { identity: "ada", name: "Ada", votes: 2 },
+      { identity: "grace", name: "Grace", votes: 1 },
+    ],
+    winningSide: 0,
+    completedAt: "2026-12-03T12:00:00.000Z",
+  };
+  const second: CompletedRound = {
+    ...first,
+    roundId: "round-2",
+    prompt: "Should homework be optional?",
+    debaters: [
+      { identity: "lee", name: "Lee", votes: 0 },
+      { identity: "sam", name: "Sam", votes: 0 },
+    ],
+    winningSide: null,
+    completedAt: "2026-12-03T12:01:00.000Z",
+  };
+  const status = (
+    completedRounds: CompletedRound[],
+    state: JoinResult["state"] = "WAITING",
+  ) => ({
+    hostIdentity: "host",
+    state,
+    participants: [],
+    completedRounds,
+  });
+  function renderLobby(input = join) {
+    return render(
+      <MemoryRouter>
+        <DebateExperience join={input} />
+      </MemoryRouter>,
+    );
+  }
+  async function openHistory() {
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Round history/ }),
+    );
+    return screen.findByRole("dialog", { name: "Round history" });
+  }
+
+  it("loads saved history in order and restores it after remounting", async () => {
+    getParticipants.mockResolvedValue(status([first, second]));
+    const input = { ...join, visibility: "private" as const };
+    const mounted = renderLobby(input);
+    let panel = await openHistory();
+    const items = within(panel).getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent(`Round 1: ${first.prompt}`);
+    expect(items[1]).toHaveTextContent(`Round 2: ${second.prompt}`);
+    fireEvent.click(within(items[0]!).getByText(`Round 1: ${first.prompt}`));
+    expect(within(items[0]!).getByText("Winner: Ada")).toBeVisible();
+    expect(within(items[0]!).getByText("2 votes")).toBeVisible();
+    expect(within(items[0]!).getByText("1 vote")).toBeVisible();
+    expect(within(items[0]!).getByText("For the ban")).toBeVisible();
+    expect(within(items[0]!).getByText("Against the ban")).toBeVisible();
+    fireEvent.click(within(items[1]!).getByText(`Round 2: ${second.prompt}`));
+    expect(within(items[1]!).getByText("Tie")).toBeVisible();
+    expect(within(items[1]!).getAllByText("0 votes")).toHaveLength(2);
+    mounted.unmount();
+    renderLobby(input);
+    panel = await openHistory();
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(2);
+    expect(getParticipants).toHaveBeenLastCalledWith({
+      topicId: input.topicId,
+      lobbyId: input.lobbyId,
+      token: input.token,
+    });
+  });
+
+  it("updates history when a round finishes and retains it in later phases", async () => {
+    getParticipants.mockResolvedValue(status([first], "VOTING"));
+    renderLobby({ ...join, state: "VOTING" });
+    const panel = await openHistory();
+    const original = within(panel).getByText(`Round 1: ${first.prompt}`);
+    fireEvent.click(original);
+    getParticipants.mockResolvedValue(status([first, second], "ENDED"));
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("ENDED");
+    });
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(2);
+    expect(original.closest("details")).toHaveAttribute("open");
+    await broadcastPhase("WAITING");
+    await broadcastPhase("DEBATE_IN_PROGRESS");
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("synchronizes an edited prompt without reconnecting or changing history", async () => {
+    const currentPrompt = {
+      title: join.topicTitle,
+      sides: join.sides,
+      category: "Society" as const,
+    };
+    getParticipants.mockResolvedValue({
+      ...status([first]),
+      currentPrompt,
+      roundId: "11111111-1111-4111-8111-111111111111",
+    });
+    render(
+      <MemoryRouter>
+        <DebateExperience
+          join={{
+            ...join,
+            participantIdentity: "host",
+            visibility: "private",
+            isCreator: true,
+            lobbyName: "Our group",
+            joinCode: "ABC12345",
+          }}
+        />
+        <DebateExperience join={{ ...join, visibility: "private" as const }} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getParticipants).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getAllByRole("button", { name: "Change topic" }),
+    ).toHaveLength(1);
+    const connections = screen.getAllByTestId("livekit-room");
+    fireEvent.click(screen.getByRole("button", { name: "Change topic" }));
+    const settings = screen.getByRole("dialog", { name: "Change topic" });
+    const title = within(settings).getByLabelText("Prompt", { exact: true });
+    fireEvent.change(title, { target: { value: "A new shared question?" } });
+    fireEvent.change(within(settings).getByLabelText("Side 1"), {
+      target: { value: "New affirmative" },
+    });
+    fireEvent.change(within(settings).getByLabelText("Side 2"), {
+      target: { value: "New opposing" },
+    });
+    const nextPrompt = {
+      title: "A new shared question?",
+      sides: ["New affirmative", "New opposing"] as [string, string],
+      category: "Society" as const,
+    };
+    changePromptRequest.mockResolvedValueOnce(nextPrompt);
+    fireEvent.click(
+      within(settings).getByRole("button", { name: "Save prompt" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Change topic" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(changePromptRequest).toHaveBeenCalledWith(join.topicId, {
+      lobbyId: join.lobbyId,
+      token: join.token,
+      roundId: "11111111-1111-4111-8111-111111111111",
+      prompt: nextPrompt,
+    });
+    getParticipants.mockResolvedValue({
+      ...status([first]),
+      currentPrompt: nextPrompt,
+      roundId: "11111111-1111-4111-8111-111111111111",
+    });
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("WAITING");
+    });
+    expect(
+      screen.getAllByRole("heading", { name: nextPrompt.title }),
+    ).toHaveLength(2);
+    expect(screen.getByText("Lobby: Our group")).toBeVisible();
+    for (const [index, room] of screen.getAllByTestId("livekit-room").entries())
+      expect(room).toBe(connections[index]);
+    expect(
+      screen.getAllByRole("button", { name: "Round history (1)" }),
+    ).toHaveLength(2);
+    expect(leaveRoom).not.toHaveBeenCalled();
+    expect(disconnectRoom).not.toHaveBeenCalled();
+  });
+
+  it("starts a new built-in session with fresh credentials and settings even for the same account", async () => {
+    const previousSession = "c0000000-0000-4000-8000-000000000001";
+    const nextSession = "c0000000-0000-4000-8000-000000000002";
+    const previous = {
+      ...join,
+      participantIdentity: "c0000000-0000-4000-8000-000000000003",
+      lobbyId: join.topicId,
+      hostIdentity: "c0000000-0000-4000-8000-000000000003",
+      sessionId: previousSession,
+      token: "previous-token",
+      isCreator: true,
+    };
+    rememberRoom(previous);
+    sessionStorage.setItem(
+      `impromptu.room-prefs.${join.topicId}`,
+      JSON.stringify({
+        sessionId: previousSession,
+        endMode: "timer",
+        durationMinutes: 15,
+        vote: "0",
+        displayName: "Previous viewer",
+      }),
+    );
+    getParticipants.mockResolvedValue({
+      ...status([]),
+      hostIdentity: previous.participantIdentity,
+      currentPrompt: {
+        title: join.topicTitle,
+        sides: join.sides,
+        category: "Society",
+      },
+      roundId: null,
+    });
+    const incoming = {
+      ...previous,
+      sessionId: nextSession,
+      token: "fresh-token",
+    };
+    const router = createMemoryRouter(
+      [{ path: "/debates/:topicId", element: <Debate /> }],
+      {
+        initialEntries: [
+          {
+            pathname: `/debates/${join.topicId}`,
+            state: { joinResult: incoming },
+          },
+        ],
+      },
+    );
+    render(<RouterProvider router={router} />);
+    expect(screen.getByTestId("livekit-room")).toHaveAttribute(
+      "data-token",
+      "fresh-token",
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Round settings" }),
+    );
+    expect(screen.getByLabelText("End round by", { exact: true })).toHaveValue(
+      "manual",
+    );
+    expect(roomPreferences(join.topicId).durationMinutes).toBeUndefined();
+    expect(roomPreferences(join.topicId).vote).toBeUndefined();
+    expect(recalledRoom(join.topicId)?.sessionId).toBe(nextSession);
+  });
+
+  it("explains loading and empty history", async () => {
+    let finish!: (value: ReturnType<typeof status>) => void;
+    getParticipants.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderLobby();
+    const panel = await openHistory();
+    expect(within(panel).getByText("Loading round history…")).toBeVisible();
+    await act(async () => finish(status([])));
+    expect(within(panel).getByText(/No completed rounds yet/)).toBeVisible();
+  });
+
+  it("retries an initial failure and keeps saved rounds during later retrieval errors", async () => {
+    getParticipants.mockRejectedValue(new Error("Offline"));
+    renderLobby();
+    const panel = await openHistory();
+    expect(
+      await within(panel).findByText(/Round history could not be loaded/),
+    ).toBeVisible();
+    getParticipants.mockResolvedValue(status([first]));
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Retry round history" }),
+    );
+    expect(
+      await within(panel).findByText(`Round 1: ${first.prompt}`),
+    ).toBeVisible();
+    getParticipants.mockRejectedValue(new Error("Offline"));
+    await act(async () => {
+      for (const listener of roomState.metadataListeners) listener("ENDED");
+    });
+    expect(
+      within(panel).getByText(/Previously loaded rounds are still shown/),
+    ).toBeVisible();
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
+    getParticipants.mockResolvedValue(status([first, second]));
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Retry round history" }),
+    );
+    await waitFor(() =>
+      expect(within(panel).getAllByRole("listitem")).toHaveLength(2),
+    );
+    expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("debater readiness controls", () => {
+  const join: JoinResult = {
+    lobbyId: "ready-room",
+    topicId: "dream-cheating",
+    topicTitle: "Ready question?",
+    sides: ["Yes", "No"],
+    participantIdentity: "ada",
+    displayName: "Ada",
+    role: "debater",
+    sideIndex: 0,
+    isCreator: true,
+    hostIdentity: "ada",
+    state: "WAITING",
+    token: "ada-token",
+    livekitUrl: "ws://localhost:7880",
+  };
+  function setup() {
+    roomState.participants = [
+      {
+        identity: "ada",
+        name: "Ada",
+        isLocal: true,
+        attributes: { "debate.side": "0" },
+        permissions: { canPublish: true },
+      },
+      {
+        identity: "grace",
+        name: "Grace",
+        attributes: { "debate.side": "1" },
+        permissions: { canPublish: true },
+      },
+      {
+        identity: "viewer",
+        name: "Viewer",
+        attributes: {},
+        permissions: { canPublish: false },
+      },
+    ];
+    const readiness = readyRoster();
+    readiness.debaters.forEach((p) => {
+      p.ready = false;
+    });
+    const status = {
+      hostIdentity: "ada",
+      state: "WAITING" as const,
+      roundId: null,
+      participants: [],
+      readiness,
+    };
+    getParticipants.mockResolvedValue(status);
+    return { readiness, status };
+  }
+
+  it("shows both statuses, toggles only the viewer, and synchronizes notifications without refresh", async () => {
+    const { readiness, status } = setup();
+    const confirmed = {
+      ...readiness,
+      debaters: readiness.debaters.map((p) => ({
+        ...p,
+        ready: p.identity === "ada",
+      })),
+    };
+    setReadinessRequest.mockResolvedValue(confirmed);
+    render(
+      <MemoryRouter>
+        <DebateExperience join={join} />
+      </MemoryRouter>,
+    );
+    const readyButton = await screen.findByRole("button", {
+      name: "Ready",
+    });
+    await waitFor(() => expect(readyButton).toBeEnabled());
+    expect(screen.getByText("Ada: Not ready")).toBeVisible();
+    expect(screen.getByText("Grace: Not ready")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeDisabled();
+    fireEvent.click(readyButton);
+    await screen.findByRole("button", { name: "Not Ready" });
+    expect(setReadinessRequest).toHaveBeenCalledWith(join.topicId, {
+      lobbyId: join.lobbyId,
+      token: join.token,
+      roundId: null,
+      version: readiness.version,
+      ready: true,
+    });
+    const both = {
+      ...readiness,
+      debaters: readiness.debaters.map((p) => ({ ...p, ready: true })),
+    };
+    getParticipants.mockResolvedValue({ ...status, readiness: both });
+    await act(async () => {
+      for (const listener of roomState.readinessListeners)
+        listener(new Uint8Array(), undefined, undefined, "impromptu.readiness");
+    });
+    expect(screen.getByText("Grace: Ready")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeEnabled();
+    setReadinessRequest.mockResolvedValue(readiness);
+    fireEvent.click(screen.getByRole("button", { name: "Not Ready" }));
+    await screen.findByRole("button", { name: "Ready" });
+    expect(screen.getByRole("button", { name: "Start debate" })).toBeDisabled();
+  });
+
+  it("shows a retryable readiness failure and prevents duplicate requests", async () => {
+    setup();
+    let reject!: (error: Error) => void;
+    setReadinessRequest.mockImplementationOnce(
+      () =>
+        new Promise((_, failure) => {
+          reject = failure;
+        }),
+    );
+    render(
+      <MemoryRouter>
+        <DebateExperience join={join} />
+      </MemoryRouter>,
+    );
+    const button = await screen.findByRole("button", {
+      name: "Ready",
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(
+      screen.getByRole("button", { name: "Updating readiness…" }),
+    ).toBeDisabled();
+    expect(setReadinessRequest).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      reject(
+        new Error(
+          "Readiness could not be shared. Retry to confirm your status.",
+        ),
+      ),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Retry to confirm your status",
+    );
+    expect(screen.getByRole("button", { name: "Ready" })).toBeEnabled();
+  });
+
+  it("shows statuses to spectators without allowing them to mark a debater ready", async () => {
+    setup();
+    render(
+      <MemoryRouter>
+        <DebateExperience
+          join={{
+            ...join,
+            participantIdentity: "viewer",
+            displayName: "Viewer",
+            role: "spectator",
+            sideIndex: null,
+            isCreator: false,
+          }}
+        />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Ada: Not ready");
+    expect(screen.queryByRole("button", { name: "Ready" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start debate" })).toBeNull();
   });
 });

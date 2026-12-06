@@ -1,3 +1,4 @@
+import type { RoundPrompt } from "../topics/contract.js";
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
 import type { LobbyTag, TopicCategory } from "../topics/contract.js";
@@ -16,6 +17,7 @@ export type PrivateLobbyRecord = {
   visibility?: "public" | "private";
   state: LobbyState;
   roundId?: string | null;
+  currentPrompt?: RoundPrompt | null;
   roundEndsAt?: Date | null;
   voting?: Voting | null;
   codeHash: string | null;
@@ -30,6 +32,12 @@ export interface PrivateLobbyStore {
   hasCreatedName(name: string): Promise<boolean>;
   findByCodeHash(codeHash: string): Promise<PrivateLobbyRecord | undefined>;
   findById(id: string): Promise<PrivateLobbyRecord | undefined>;
+  updatePrompt(
+    id: string,
+    roundId: string | null,
+    host: string,
+    prompt: RoundPrompt,
+  ): Promise<boolean>;
   updateState(
     id: string,
     expectedState: LobbyState,
@@ -96,6 +104,18 @@ export function createMemoryPrivateLobbyStore(
     },
     async findById(id) {
       return lobbies.get(id);
+    },
+    async updatePrompt(id, roundId, host, prompt) {
+      const current = lobbies.get(id);
+      if (
+        !current ||
+        current.state !== "WAITING" ||
+        (current.roundId ?? null) !== roundId ||
+        current.creatorIdentity !== host
+      )
+        return false;
+      lobbies.set(id, { ...current, currentPrompt: structuredClone(prompt) });
+      return true;
     },
     async updateState(
       id,

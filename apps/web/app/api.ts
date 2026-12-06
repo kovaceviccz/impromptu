@@ -8,6 +8,7 @@ import {
   type LoginInput,
   type LobbyCreateInput,
   type RegisterInput,
+  type RoundPrompt,
   type StartDebateInput,
   type UpdateAccountInput,
 } from "@impromptu/api/contracts";
@@ -105,6 +106,49 @@ export async function joinTopic(topicId: string, input: JoinInput) {
     return apiContract.join.errors[409].parse(payload);
   }
   return readResponse(response, apiContract.join.response);
+}
+
+export async function setDebaterReadiness(
+  topicId: string,
+  input: {
+    lobbyId: string;
+    token: string;
+    roundId: string | null;
+    version: string;
+    ready: boolean;
+  },
+) {
+  return readResponse(
+    await postJson(
+      apiContract.setReadiness.path.replace(
+        ":topicId",
+        encodeURIComponent(topicId),
+      ),
+      input,
+    ),
+    apiContract.setReadiness.response,
+  );
+}
+
+export async function changeRoundPrompt(
+  topicId: string,
+  input: {
+    lobbyId: string;
+    token: string;
+    roundId: string | null;
+    prompt: RoundPrompt;
+  },
+) {
+  return readResponse(
+    await postJson(
+      apiContract.changePrompt.path.replace(
+        ":topicId",
+        encodeURIComponent(topicId),
+      ),
+      input,
+    ),
+    apiContract.changePrompt.response,
+  );
 }
 
 export async function prepareNextRound(

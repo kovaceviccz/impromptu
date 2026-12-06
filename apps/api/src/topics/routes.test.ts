@@ -120,6 +120,37 @@ async function testApp(
   return app;
 }
 
+async function readyDebaters(
+  app: Awaited<ReturnType<typeof buildApp>>,
+  topicId: string,
+  lobbyId: string,
+  token: string,
+  tokens: Record<string, string> = {},
+) {
+  const status = await app.inject({
+    method: "POST",
+    url: `/api/topics/${topicId}/participants`,
+    payload: { lobbyId, token },
+  });
+  expect(status.statusCode).toBe(200);
+  const readiness = status.json().readiness;
+  expect(readiness.debaters).toHaveLength(2);
+  for (const debater of readiness.debaters) {
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/topics/${topicId}/readiness`,
+      payload: {
+        lobbyId,
+        token: tokens[debater.identity] ?? debater.identity,
+        roundId: readiness.roundId,
+        version: readiness.version,
+        ready: true,
+      },
+    });
+    expect(response.statusCode).toBe(200);
+  }
+}
+
 describe("API contracts", () => {
   it("uses the authenticated account as the participant identity", async () => {
     const accounts = createMemoryAccountStore();
@@ -809,6 +840,7 @@ describe("API contracts", () => {
       sideIndex: null,
     });
 
+    await readyDebaters(app, "dream-cheating", "dream-cheating", second.token);
     const started = await app.inject({
       method: "POST",
       url: "/api/topics/dream-cheating/start",
@@ -1361,7 +1393,16 @@ describe("deadline scheduling", () => {
     const update = vi
       .spyOn(publicStore, "updateState")
       .mockRejectedValueOnce(new Error("temporary database failure"));
-    const app = await testApp(fakeLiveKit().gateway, undefined, {
+    const livekit = fakeLiveKit();
+    livekit.active.set("debate-dream-cheating", [
+      {
+        identity: "host",
+        displayName: "Host",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(livekit.gateway, undefined, {
       publicLobbyState: publicStore,
     });
     await app.ready();
@@ -1391,6 +1432,7 @@ describe("deadline scheduling", () => {
     });
     await app.ready();
     await app.close();
+    find.mockClear();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(find).not.toHaveBeenCalled();
   });
@@ -1463,6 +1505,7 @@ describe("ending rounds", () => {
         sideIndex: 1,
       },
     ]);
+    await readyDebaters(app, "dream-cheating", lobbyId, creatorIdentity);
     const before = Date.now();
     const response = await app.inject({
       method: "POST",
@@ -2054,6 +2097,7 @@ describe.each(["starter", "created"] as const)(
           sideIndex: join.sideIndex,
         });
       }
+      await readyDebaters(app, id, id, "viewer");
       expect(
         (
           await app.inject({
@@ -2319,6 +2363,8 @@ describe.each(["starter", "public", "private"] as const)(
         const staleStartId =
           round === 0 ? "e0000000-0000-4000-8000-000000000099" : initialRoundId;
         expect((await start(staleStartId)).statusCode).toBe(409);
+        expect((await start(previousRoundId)).statusCode).toBe(409);
+        await readyDebaters(app, id, id, "host");
         expect((await start(previousRoundId)).statusCode).toBe(200);
         const started = (await read())!;
         expect(started.roundId).not.toBe(previousRoundId);
@@ -2530,4 +2576,1057 @@ it("validates and limits host email invitations without allowing another partici
   expect(sent[0]!.text).toContain(host.topicTitle);
   expect(sent[0]!.text).toContain("No account is required.");
   expect(sent[0]!.text).toContain("https://example.test/invite/");
+});
+
+describe.each(["starter", "public", "private", "legacy-private"] as const)(
+  "%s round prompt changes",
+  (kind) => {
+    const host = "a0000000-0000-4000-8000-000000000001";
+    const id =
+      kind === "starter"
+        ? "dream-cheating"
+        : "a0000000-0000-4000-8000-000000000002";
+    const topicId =
+      kind === "starter" || kind === "legacy-private" ? "dream-cheating" : id;
+    const roundId = "a0000000-0000-4000-8000-000000000003";
+    const nextPrompt = {
+      title: "Should cities ban cars?",
+      sides: ["Yes, cleaner streets", "No, preserve access"] as [
+        string,
+        string,
+      ],
+      category: "Society" as const,
+    };
+    async function fixture(initialRoundId: string | null = roundId) {
+      const privateLobbies = createMemoryPrivateLobbyStore(
+        kind === "starter"
+          ? []
+          : [
+              {
+                id,
+                topicId,
+                name: "Original lobby",
+                side0: kind === "legacy-private" ? null : "For",
+                side1: kind === "legacy-private" ? null : "Against",
+                category: "Music",
+                visibility: kind === "public" ? "public" : "private",
+                tags: ["Casual"],
+                creatorIdentity: host,
+                state: "WAITING",
+                roundId: initialRoundId,
+                codeHash: kind === "public" ? null : hashLobbyCode("ABC12345"),
+                createdAt: new Date(0),
+                expiresAt: null,
+              },
+            ],
+      );
+      const publicLobbyState = createMemoryPublicLobbyStateStore([
+        {
+          topicId: "dream-cheating",
+          hostIdentity: host,
+          state: "WAITING",
+          roundId: initialRoundId,
+        },
+      ]);
+      const livekit = fakeLiveKit();
+      livekit.active.set(`debate-${id}`, [
+        {
+          identity: host,
+          displayName: "Host",
+          role: "spectator",
+          sideIndex: null,
+        },
+        { identity: "ada", displayName: "Ada", role: "debater", sideIndex: 0 },
+        {
+          identity: "grace",
+          displayName: "Grace",
+          role: "debater",
+          sideIndex: 1,
+        },
+      ]);
+      const debateResults = createMemoryDebateResultStore();
+      if (initialRoundId)
+        await debateResults.completeRound({
+          lobbyId: id,
+          roundId,
+          prompt: "Completed topic",
+          sides: ["Old for", "Old against"],
+          debaters: [
+            { identity: "ada", name: "Ada", votes: 0 },
+            { identity: "grace", name: "Grace", votes: 0 },
+          ],
+          winningSide: null,
+          completedAt: new Date(0).toISOString(),
+        });
+      const app = await testApp(livekit.gateway, privateLobbies, {
+        publicLobbyState,
+        debateResults,
+      });
+      const store = kind === "starter" ? publicLobbyState : privateLobbies;
+      const read = () =>
+        kind === "starter"
+          ? publicLobbyState.find(id)
+          : privateLobbies.findById(id);
+      const change = (body = {}) =>
+        app.inject({
+          method: "POST",
+          url: `/api/topics/${topicId}/prompt`,
+          payload: {
+            lobbyId: id,
+            token: host,
+            roundId: initialRoundId,
+            prompt: nextPrompt,
+            ...body,
+          },
+        });
+      const status = (token = host) =>
+        app.inject({
+          method: "POST",
+          url: `/api/topics/${topicId}/participants`,
+          payload: { lobbyId: id, token },
+        });
+      return {
+        app,
+        privateLobbies,
+        publicLobbyState,
+        livekit,
+        debateResults,
+        store,
+        read,
+        change,
+        status,
+      };
+    }
+
+    it("resolves the correct lobby prompt after editing a shared public preset", async () => {
+      const { publicLobbyState, status } = await fixture();
+      expect(
+        await publicLobbyState.updatePrompt(
+          "dream-cheating",
+          roundId,
+          host,
+          nextPrompt,
+        ),
+      ).toBe(true);
+      const preset = topicPresets.find(
+        (topic) => topic.id === "dream-cheating",
+      )!;
+      const expected =
+        kind === "starter"
+          ? nextPrompt
+          : kind === "legacy-private"
+            ? {
+                title: preset.title,
+                sides: [...preset.sides],
+                category: preset.category,
+              }
+            : {
+                title: "Original lobby",
+                sides: ["For", "Against"],
+                category: "Music",
+              };
+      const response = await status();
+      expect(response.json().currentPrompt).toEqual(expected);
+    });
+
+    it("allows selecting a prompt before the first round starts", async () => {
+      const { change, read } = await fixture(null);
+      expect((await change()).statusCode).toBe(200);
+      expect((await read())?.currentPrompt).toEqual(nextPrompt);
+    });
+
+    it("updates the prompt for every participant while preserving identity, access, and completed history", async () => {
+      const { app, livekit, read, change, status, debateResults } =
+        await fixture();
+      const before = structuredClone(await read());
+      const history = await debateResults.roundsFor(id);
+      expect((await change()).statusCode).toBe(200);
+      expect(await read()).toEqual({ ...before, currentPrompt: nextPrompt });
+      expect(livekit.roomMetadata.get(`debate-${id}`)).toBe("WAITING");
+      for (const token of [host, "ada"]) {
+        const response = await status(token);
+        expect(response.statusCode).toBe(200);
+        expect(response.json().currentPrompt).toEqual(nextPrompt);
+      }
+      expect(await debateResults.roundsFor(id)).toEqual(history);
+      expect(livekit.removed).toEqual([]);
+      expect(livekit.issuedRooms).toEqual([]);
+      for (const path of [
+        apiContract.topics.path,
+        apiContract.publicLobbies.path,
+      ]) {
+        const listings = (
+          await app.inject({ method: "GET", url: path })
+        ).json();
+        const listing = listings.find(
+          (item: { id?: string; lobbyId?: string }) =>
+            (item.id ?? item.lobbyId) === id,
+        );
+        const listedPrompt = listing
+          ? {
+              title: listing.title ?? listing.topicTitle,
+              sides: listing.sides,
+              category: listing.category,
+            }
+          : undefined;
+        expect(listedPrompt).toEqual(
+          kind === "starter" || kind === "public" ? nextPrompt : undefined,
+        );
+      }
+    });
+
+    it.runIf(kind === "private" || kind === "legacy-private")(
+      "keeps the same private code and returns the selected prompt when previewing and joining",
+      async () => {
+        const { app, change } = await fixture();
+        expect((await change()).statusCode).toBe(200);
+        const preview = await app.inject({
+          method: "POST",
+          url: apiContract.privateLobbyLookup.path,
+          payload: { code: "ABC12345" },
+        });
+        expect(preview.statusCode).toBe(200);
+        expect(preview.json()).toMatchObject({
+          lobbyId: id,
+          title: nextPrompt.title,
+          sides: nextPrompt.sides,
+          category: nextPrompt.category,
+        });
+        const joined = await app.inject({
+          method: "POST",
+          url: apiContract.joinByCode.path,
+          payload: {
+            code: "ABC12345",
+            displayName: "New viewer",
+            intent: "spectator",
+          },
+        });
+        expect(joined.statusCode).toBe(200);
+        expect(joined.json()).toMatchObject({
+          lobbyId: id,
+          topicTitle: nextPrompt.title,
+          sides: nextPrompt.sides,
+        });
+      },
+    );
+
+    it("uses creation field validation and rejects non-host, expired, stale, and active requests without mutations", async () => {
+      const { change, read, store, livekit } = await fixture();
+      const before = structuredClone(await read());
+      expect((await change({ token: "non-host" })).statusCode).toBe(403);
+      vi.spyOn(livekit.gateway, "verifyParticipantToken").mockResolvedValueOnce(
+        undefined,
+      );
+      expect((await change()).statusCode).toBe(401);
+      for (const prompt of [
+        { ...nextPrompt, title: "   " },
+        { ...nextPrompt, title: "x".repeat(81) },
+        { ...nextPrompt, sides: ["", "Against"] },
+        { ...nextPrompt, sides: ["For", "x".repeat(121)] },
+        { ...nextPrompt, sides: ["For"] },
+        { ...nextPrompt, category: "Unknown" },
+      ])
+        expect((await change({ prompt })).statusCode).toBe(400);
+      expect((await change({ roundId: null })).statusCode).toBe(409);
+      expect(await read()).toEqual(before);
+      for (const phase of ["DEBATE_IN_PROGRESS", "VOTING", "ENDED"] as const) {
+        await store.updateState(id, (await read())!.state, phase);
+        const active = structuredClone(await read());
+        expect((await change()).statusCode).toBe(409);
+        expect(await read()).toEqual(active);
+      }
+    });
+
+    it("checks phase and host atomically and permits recovery after a failed broadcast", async () => {
+      const { change, read, store, livekit } = await fixture();
+      vi.spyOn(livekit.gateway, "updateRoomMetadata").mockRejectedValueOnce(
+        new Error("Offline"),
+      );
+      expect((await change()).statusCode).toBe(503);
+      expect((await read())?.currentPrompt).toEqual(nextPrompt);
+      expect((await change()).statusCode).toBe(200);
+      const update = store.updatePrompt.bind(store);
+      vi.spyOn(store, "updatePrompt").mockImplementationOnce(
+        async (...args) => {
+          await store.updateState(id, "WAITING", "DEBATE_IN_PROGRESS");
+          return update(...args);
+        },
+      );
+      expect(
+        (await change({ prompt: { ...nextPrompt, title: "Too late" } }))
+          .statusCode,
+      ).toBe(409);
+      expect((await read())?.currentPrompt).toEqual(nextPrompt);
+    });
+
+    it("restores the selected prompt after an API restart and snapshots it into the next completed round", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const {
+        app,
+        change,
+        privateLobbies,
+        publicLobbyState,
+        livekit,
+        debateResults,
+        read,
+      } = await fixture();
+      expect((await change()).statusCode).toBe(200);
+      await app.close();
+      const restarted = await testApp(livekit.gateway, privateLobbies, {
+        publicLobbyState,
+        debateResults,
+      });
+      const restored = await restarted.inject({
+        method: "POST",
+        url: `/api/topics/${topicId}/participants`,
+        payload: { lobbyId: id, token: host },
+      });
+      expect(restored.json().currentPrompt).toEqual(nextPrompt);
+      await readyDebaters(restarted, topicId, id, host);
+      const started = await restarted.inject({
+        method: "POST",
+        url: `/api/topics/${topicId}/start`,
+        payload: { lobbyId: id, token: host, roundId },
+      });
+      expect(started.statusCode).toBe(200);
+      const ended = await restarted.inject({
+        method: "POST",
+        url: `/api/topics/${topicId}/end-round`,
+        payload: { lobbyId: id, token: host, roundId: (await read())!.roundId },
+      });
+      expect(ended.statusCode).toBe(200);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const history = await debateResults.roundsFor(id);
+      expect(history).toHaveLength(2);
+      expect(history[0]!.prompt).toBe("Completed topic");
+      expect(history[1]).toMatchObject({
+        prompt: nextPrompt.title,
+        sides: nextPrompt.sides,
+      });
+    });
+  },
+);
+
+describe("built-in public room sessions", () => {
+  const id = "dream-cheating";
+  const host = "b0000000-0000-4000-8000-000000000001";
+  const roundId = "b0000000-0000-4000-8000-000000000002";
+  const savedRoundId = "b0000000-0000-4000-8000-000000000003";
+  async function fixture(
+    phase: "WAITING" | "DEBATE_IN_PROGRESS" | "VOTING" | "ENDED" = "ENDED",
+  ) {
+    const livekit = fakeLiveKit();
+    const credentials = new Map<string, { room: string; identity: string }>([
+      ["old-token", { room: `debate-${id}`, identity: host }],
+    ]);
+    let tokenNumber = 0;
+    livekit.gateway.verifyParticipantToken = async (token, room) =>
+      credentials.get(token)?.room === room
+        ? credentials.get(token)?.identity
+        : undefined;
+    livekit.gateway.issueToken = async (input) => {
+      const token = `session-token-${++tokenNumber}`;
+      credentials.set(token, {
+        room: input.roomName,
+        identity: input.identity,
+      });
+      livekit.issuedRooms.push(input.roomName);
+      return token;
+    };
+    livekit.active.set(`debate-${id}`, [
+      {
+        identity: host,
+        displayName: "Host",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const publicLobbyState = createMemoryPublicLobbyStateStore([
+      {
+        topicId: id,
+        hostIdentity: host,
+        state: phase,
+        roundId,
+        currentPrompt: {
+          title: "Changed topic",
+          sides: ["Changed yes", "Changed no"],
+          category: "Society",
+        },
+        roundEndsAt:
+          phase === "DEBATE_IN_PROGRESS" ? new Date(Date.now() + 60_000) : null,
+        voting:
+          phase === "VOTING"
+            ? {
+                roundId,
+                endsAt: new Date(Date.now() + 5_000).toISOString(),
+                eligible: [host],
+                votes: { [host]: "0" },
+                debaters: { "0": "ada", "1": "grace" },
+              }
+            : null,
+      },
+    ]);
+    const debateResults = createMemoryDebateResultStore();
+    await debateResults.completeRound({
+      lobbyId: id,
+      roundId: savedRoundId,
+      prompt: "Saved topic",
+      sides: ["Yes", "No"],
+      completedAt: new Date(0).toISOString(),
+      winningSide: 0,
+      debaters: [
+        { identity: "ada", name: "Ada", votes: 1 },
+        { identity: "grace", name: "Grace", votes: 0 },
+      ],
+    });
+    const privateLobbies = createMemoryPrivateLobbyStore();
+    const app = await testApp(livekit.gateway, privateLobbies, {
+      publicLobbyState,
+      debateResults,
+    });
+    await app.ready();
+    const leave = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/leave`,
+        payload: { lobbyId: id, token: "old-token" },
+      });
+    const join = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/join`,
+        payload: { intent: "spectator" },
+      });
+    return {
+      app,
+      livekit,
+      publicLobbyState,
+      debateResults,
+      privateLobbies,
+      leave,
+      join,
+    };
+  }
+
+  it.each(["WAITING", "DEBATE_IN_PROGRESS", "VOTING", "ENDED"] as const)(
+    "clears an empty %s room and restores the original listing without deleting earned statistics",
+    async (phase) => {
+      const { app, leave, join, publicLobbyState, debateResults, livekit } =
+        await fixture(phase);
+      expect((await leave()).statusCode).toBe(200);
+      expect(await publicLobbyState.find(id)).toMatchObject({
+        state: "EMPTY",
+        roundId: null,
+        hostIdentity: null,
+        voting: null,
+        roundEndsAt: null,
+        currentPrompt: null,
+      });
+      expect(await debateResults.roundsFor(id)).toEqual([]);
+      expect(await debateResults.statisticsFor("ada")).toMatchObject({
+        totalDebates: 1,
+        wins: 1,
+      });
+      const listing = (
+        await app.inject({ method: "GET", url: apiContract.publicLobbies.path })
+      )
+        .json()
+        .find((lobby: { lobbyId: string }) => lobby.lobbyId === id);
+      expect(listing).toMatchObject({
+        lobbyId: id,
+        state: "EMPTY",
+        topicTitle: "Can you cheat in a dream?",
+        category: "Philosophy",
+        sideAvailability: [true, true],
+      });
+      const first = (await join()).json();
+      expect(first).toMatchObject({
+        lobbyId: id,
+        state: "WAITING",
+        topicTitle: "Can you cheat in a dream?",
+        isCreator: true,
+        hostIdentity: first.participantIdentity,
+      });
+      expect(first.sessionId).toEqual(expect.any(String));
+      expect(livekit.issuedRooms.at(-1)).toBe(
+        `debate-${id}-${first.sessionId}`,
+      );
+      const second = (await join()).json();
+      expect(second.hostIdentity).toBe(first.participantIdentity);
+      expect(second.sessionId).toBe(first.sessionId);
+      const status = await app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/participants`,
+        payload: { lobbyId: id, token: first.token },
+      });
+      expect(status.json().completedRounds).toEqual([]);
+    },
+  );
+
+  it("rejects every old-session action after reset, including a delayed leave and role change", async () => {
+    const { app, leave, join, publicLobbyState } = await fixture();
+    await leave();
+    const current = (await join()).json();
+    const before = structuredClone(await publicLobbyState.find(id));
+    for (const [action, extra] of [
+      ["start", { roundId: null }],
+      ["readiness", { roundId: null, version: roundId, ready: true }],
+      ["end-round", { roundId }],
+      ["prepare-next-round", { roundId }],
+      [
+        "prompt",
+        {
+          roundId,
+          prompt: {
+            title: "Old client topic",
+            sides: ["For", "Against"],
+            category: "Society",
+          },
+        },
+      ],
+      ["vote", { roundId, choice: "0" }],
+      ["chat", { message: "Old chat" }],
+      ["participants", {}],
+      ["leave", {}],
+    ] as const) {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/${action}`,
+        payload: { lobbyId: id, token: "old-token", ...extra },
+      });
+      expect(response.statusCode).toBe(401);
+    }
+    const oldRole = await app.inject({
+      method: "POST",
+      url: `/api/topics/${id}/join`,
+      payload: { intent: "spectator", previousToken: "old-token" },
+    });
+    expect(oldRole.statusCode).toBe(401);
+    expect(await publicLobbyState.find(id)).toEqual(before);
+    expect((await publicLobbyState.find(id))?.hostIdentity).toBe(
+      current.participantIdentity,
+    );
+  });
+
+  it("waits 30 seconds after an unexpected disconnect and discards unfinished voting without statistics", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+      ],
+    });
+    const { livekit, publicLobbyState, debateResults } =
+      await fixture("VOTING");
+    livekit.active.set(`debate-${id}`, []);
+    await vi.advanceTimersByTimeAsync(30_999);
+    expect((await publicLobbyState.find(id))?.state).toBe("VOTING");
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await publicLobbyState.find(id))?.state).toBe("EMPTY");
+    expect(await debateResults.roundsFor(id)).toEqual([]);
+    expect(await debateResults.statisticsFor("ada")).toMatchObject({
+      totalDebates: 1,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await debateResults.roundsFor(id)).toEqual([]);
+  });
+
+  it("cancels the empty deadline on reconnect and recovers a later deadline after API restart", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+      ],
+    });
+    const { app, livekit, publicLobbyState, debateResults, privateLobbies } =
+      await fixture("WAITING");
+    livekit.active.set(`debate-${id}`, []);
+    await vi.advanceTimersByTimeAsync(20_000);
+    livekit.active.set(`debate-${id}`, [
+      {
+        identity: host,
+        displayName: "Host",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await publicLobbyState.find(id))?.emptySince).toBeNull();
+    expect(await debateResults.roundsFor(id)).toHaveLength(1);
+    livekit.active.set(`debate-${id}`, []);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await app.close();
+    const restarted = await testApp(livekit.gateway, privateLobbies, {
+      publicLobbyState,
+      debateResults,
+    });
+    await restarted.ready();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await publicLobbyState.find(id))?.state).toBe("WAITING");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await publicLobbyState.find(id))?.state).toBe("EMPTY");
+  });
+
+  it("serializes a new join with the last leave and cancels the old session's timer", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+      ],
+    });
+    const { app, livekit, publicLobbyState, leave, join } =
+      await fixture("DEBATE_IN_PROGRESS");
+    let finishRemoval!: () => void;
+    const remove = vi
+      .spyOn(livekit.gateway, "removeParticipant")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishRemoval = () => {
+              livekit.active.set(`debate-${id}`, []);
+              resolve();
+            };
+          }),
+      );
+    const leaving = Promise.resolve(leave());
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    const joining = Promise.resolve(join());
+    finishRemoval();
+    const [left, joined] = await Promise.all([leaving, joining]);
+    expect(left.statusCode).toBe(200);
+    expect(joined.statusCode).toBe(200);
+    const current = joined.json();
+    livekit.active.set(`debate-${id}-${current.sessionId}`, [
+      {
+        identity: current.participantIdentity,
+        displayName: "New host",
+        role: "spectator",
+        sideIndex: null,
+      },
+      {
+        identity: "new-ada",
+        displayName: "New Ada",
+        role: "debater",
+        sideIndex: 0,
+      },
+      {
+        identity: "new-grace",
+        displayName: "New Grace",
+        role: "debater",
+        sideIndex: 1,
+      },
+    ]);
+    const room = `debate-${id}-${current.sessionId}`;
+    const readyTokens: Record<string, string> = {};
+    for (const p of livekit.active
+      .get(room)!
+      .filter((participant) => participant.role === "debater")) {
+      readyTokens[p.identity] = await livekit.gateway.issueToken({
+        ...p,
+        roomName: room,
+      });
+    }
+    await readyDebaters(app, id, id, current.token, readyTokens);
+    const started = await app.inject({
+      method: "POST",
+      url: `/api/topics/${id}/start`,
+      payload: {
+        lobbyId: id,
+        token: current.token,
+        roundId: null,
+        durationSeconds: 120,
+      },
+    });
+    expect(started.statusCode).toBe(200);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect((await publicLobbyState.find(id))?.state).toBe("DEBATE_IN_PROGRESS");
+  });
+
+  it.each(["public", "private"] as const)(
+    "does not reset an empty user-created %s lobby",
+    async (visibility) => {
+      vi.useFakeTimers({
+        toFake: [
+          "Date",
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+        ],
+      });
+      const livekit = fakeLiveKit();
+      const lobbyId = "b0000000-0000-4000-8000-000000000004";
+      const store = createMemoryPrivateLobbyStore([
+        {
+          id: lobbyId,
+          topicId: lobbyId,
+          name: "User lobby",
+          side0: "Yes",
+          side1: "No",
+          creatorIdentity: host,
+          state: "WAITING",
+          visibility,
+          codeHash: visibility === "private" ? hashLobbyCode("ABC12345") : null,
+          roundId,
+          createdAt: new Date(),
+          expiresAt: null,
+        },
+      ]);
+      const debateResults = createMemoryDebateResultStore();
+      await debateResults.completeRound({
+        lobbyId,
+        roundId,
+        prompt: "User lobby",
+        sides: ["Yes", "No"],
+        completedAt: new Date(0).toISOString(),
+        winningSide: null,
+        debaters: [
+          { identity: null, name: "Ada", votes: 0 },
+          { identity: null, name: "Grace", votes: 0 },
+        ],
+      });
+      const app = await testApp(livekit.gateway, store, { debateResults });
+      const before = structuredClone(await store.findById(lobbyId));
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `/api/topics/${lobbyId}/leave`,
+            payload: { lobbyId, token: host },
+          })
+        ).statusCode,
+      ).toBe(200);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await store.findById(lobbyId)).toEqual(before);
+      expect(await debateResults.roundsFor(lobbyId)).toHaveLength(1);
+    },
+  );
+});
+
+describe("debater readiness", () => {
+  const roundId = "c0000000-0000-4000-8000-000000000001";
+  const otherRound = "c0000000-0000-4000-8000-000000000002";
+  async function fixture(kind: "starter" | "private" = "starter") {
+    const id =
+      kind === "starter"
+        ? "dream-cheating"
+        : "c0000000-0000-4000-8000-000000000003";
+    const livekit = fakeLiveKit();
+    const publicLobbyState = createMemoryPublicLobbyStateStore(
+      kind === "starter"
+        ? [{ topicId: id, hostIdentity: "host", state: "WAITING", roundId }]
+        : [],
+    );
+    const privateLobbies = createMemoryPrivateLobbyStore(
+      kind === "starter"
+        ? []
+        : [
+            {
+              id,
+              topicId: id,
+              name: "Ready debate?",
+              side0: "Yes",
+              side1: "No",
+              state: "WAITING",
+              roundId,
+              visibility: kind,
+              creatorIdentity: "host",
+              codeHash: "code-hash",
+              createdAt: new Date(),
+              expiresAt: null,
+            },
+          ],
+    );
+    const app = await testApp(livekit.gateway, privateLobbies, {
+      publicLobbyState,
+    });
+    const room = `debate-${id}`;
+    const roster: RoomParticipant[] = [
+      {
+        identity: "host",
+        displayName: "Host",
+        role: "spectator",
+        sideIndex: null,
+      },
+      {
+        identity: "c0000000-0000-4000-8000-000000000010",
+        displayName: "Ada",
+        role: "debater",
+        sideIndex: 0,
+        connectionId: "ada-1",
+      },
+      {
+        identity: "c0000000-0000-4000-8000-000000000011",
+        displayName: "Grace",
+        role: "debater",
+        sideIndex: 1,
+        connectionId: "grace-1",
+      },
+    ];
+    livekit.active.set(room, roster);
+    const status = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/participants`,
+        payload: { lobbyId: id, token: "host" },
+      });
+    const initial = (await status()).json().readiness;
+    const set = (
+      token = "c0000000-0000-4000-8000-000000000010",
+      ready = true,
+      version = initial.version,
+      targetRound: string | null = roundId,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/readiness`,
+        payload: { lobbyId: id, token, version, roundId: targetRound, ready },
+      });
+    const start = (token = "host") =>
+      app.inject({
+        method: "POST",
+        url: `/api/topics/${id}/start`,
+        payload: { lobbyId: id, token, roundId },
+      });
+    return {
+      app,
+      id,
+      livekit,
+      room,
+      roster,
+      status,
+      initial,
+      set,
+      start,
+      publicLobbyState,
+      privateLobbies,
+    };
+  }
+
+  describe.each(["starter", "private"] as const)(
+    "%s lobby readiness",
+    (kind) => {
+      it("synchronizes self-owned readiness, supports Not Ready, and keeps all start requirements", async () => {
+        const { livekit, room, roster, initial, set, start, status } =
+          await fixture(kind);
+        expect((await start()).statusCode).toBe(409);
+        expect((await set()).statusCode).toBe(200);
+        expect((await start()).statusCode).toBe(409);
+        expect(
+          (await set("c0000000-0000-4000-8000-000000000011")).statusCode,
+        ).toBe(200);
+        expect(
+          (await start("c0000000-0000-4000-8000-000000000010")).statusCode,
+        ).toBe(403);
+        expect(
+          (await set("c0000000-0000-4000-8000-000000000010", false)).statusCode,
+        ).toBe(200);
+        expect((await start()).statusCode).toBe(409);
+        expect(
+          (await set("c0000000-0000-4000-8000-000000000010")).statusCode,
+        ).toBe(200);
+        livekit.active.set(room, [...roster].reverse());
+        expect((await status()).json().readiness).toMatchObject({
+          version: initial.version,
+          debaters: [
+            { identity: "c0000000-0000-4000-8000-000000000010", ready: true },
+            { identity: "c0000000-0000-4000-8000-000000000011", ready: true },
+          ],
+        });
+        livekit.active.set(
+          room,
+          roster.filter((p) => p.role === "debater"),
+        );
+        expect((await start()).statusCode).toBe(409);
+        livekit.active.set(room, roster);
+        expect((await start()).statusCode).toBe(200);
+        expect((await set()).statusCode).toBe(409);
+      });
+
+      it("rejects spectators, absent identities, forged targets, stale rounds, and invalid sessions", async () => {
+        const { app, id, initial, set, livekit } = await fixture(kind);
+        vi.spyOn(
+          livekit.gateway,
+          "verifyParticipantToken",
+        ).mockResolvedValueOnce(undefined);
+        expect((await set("invalid-token")).statusCode).toBe(401);
+        expect((await set("host")).statusCode).toBe(403);
+        expect((await set("outsider")).statusCode).toBe(403);
+        expect(
+          (
+            await set(
+              "c0000000-0000-4000-8000-000000000010",
+              true,
+              initial.version,
+              otherRound,
+            )
+          ).statusCode,
+        ).toBe(409);
+        expect(
+          (
+            await app.inject({
+              method: "POST",
+              url: `/api/topics/${id}/readiness`,
+              payload: {
+                lobbyId: id,
+                token: "host",
+                version: initial.version,
+                roundId,
+                ready: true,
+                identity: "c0000000-0000-4000-8000-000000000010",
+              },
+            })
+          ).statusCode,
+        ).toBe(400);
+      });
+
+      it("clears both statuses on prompt edits and rejects delayed confirmations", async () => {
+        const { app, id, set, status, initial, start } = await fixture(kind);
+        await set();
+        await set("c0000000-0000-4000-8000-000000000011");
+        const changed = await app.inject({
+          method: "POST",
+          url: `/api/topics/${id}/prompt`,
+          payload: {
+            lobbyId: id,
+            token: "host",
+            roundId,
+            prompt: {
+              title: "A different question?",
+              sides: ["Yes", "No"],
+              category: "Society",
+            },
+          },
+        });
+        expect(changed.statusCode).toBe(200);
+        expect((await set()).statusCode).toBe(409);
+        const fresh = (await status()).json().readiness;
+        expect(fresh.version).not.toBe(initial.version);
+        expect(fresh.debaters.every((p: { ready: boolean }) => !p.ready)).toBe(
+          true,
+        );
+        expect((await start()).statusCode).toBe(409);
+      });
+
+      it("clears confirmations immediately when a debater changes role or explicitly leaves", async () => {
+        const { app, id, set, status } = await fixture(kind);
+        await set();
+        await set("c0000000-0000-4000-8000-000000000011");
+        const changed = await app.inject({
+          method: "POST",
+          url: `/api/topics/${id}/join`,
+          payload: {
+            lobbyId: id,
+            previousToken: "c0000000-0000-4000-8000-000000000011",
+            intent: "spectator",
+          },
+        });
+        expect(changed.statusCode).toBe(200);
+        const fresh = (await status()).json().readiness;
+        expect(fresh.debaters.every((p: { ready: boolean }) => !p.ready)).toBe(
+          true,
+        );
+        expect(
+          (
+            await set(
+              "c0000000-0000-4000-8000-000000000010",
+              true,
+              fresh.version,
+            )
+          ).statusCode,
+        ).toBe(200);
+        expect(
+          (
+            await app.inject({
+              method: "POST",
+              url: `/api/topics/${id}/leave`,
+              payload: {
+                lobbyId: id,
+                token: "c0000000-0000-4000-8000-000000000010",
+              },
+            })
+          ).statusCode,
+        ).toBe(200);
+        expect(
+          (
+            await set(
+              "c0000000-0000-4000-8000-000000000010",
+              true,
+              fresh.version,
+            )
+          ).statusCode,
+        ).toBe(403);
+        expect((await status()).json().readiness.version).not.toBe(
+          fresh.version,
+        );
+      });
+    },
+  );
+
+  it.each(["disconnect", "reconnect", "replacement"])(
+    "clears readiness after %s and rejects the old version",
+    async (change) => {
+      const { livekit, roster, room, set, status, start, initial } =
+        await fixture();
+      await set();
+      await set("c0000000-0000-4000-8000-000000000011");
+      livekit.active.set(
+        room,
+        roster.flatMap((p) => {
+          if (p.identity !== "c0000000-0000-4000-8000-000000000011") return [p];
+          if (change === "disconnect") return [];
+          if (change === "reconnect")
+            return [{ ...p, connectionId: "grace-2" }];
+          return [{ ...p, identity: "new-debater" }];
+        }),
+      );
+      expect((await start()).statusCode).toBe(409);
+      const fresh = (await status()).json().readiness;
+      expect(fresh.version).not.toBe(initial.version);
+      expect(fresh.debaters.every((p: { ready: boolean }) => !p.ready)).toBe(
+        true,
+      );
+      expect((await set()).statusCode).toBe(409);
+    },
+  );
+
+  it("recovers from a failed readiness broadcast without changing the requested status", async () => {
+    const { livekit, set, status } = await fixture();
+    vi.spyOn(livekit.gateway, "broadcastData").mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    expect((await set()).statusCode).toBe(503);
+    expect((await status()).json().readiness.debaters[0].ready).toBe(true);
+    expect((await set()).statusCode).toBe(200);
+  });
+
+  it("requires fresh confirmations after API restart", async () => {
+    const { app, id, livekit, privateLobbies, publicLobbyState, set, initial } =
+      await fixture();
+    await set();
+    await set("c0000000-0000-4000-8000-000000000011");
+    await app.close();
+    const restarted = await testApp(livekit.gateway, privateLobbies, {
+      publicLobbyState,
+    });
+    const result = await restarted.inject({
+      method: "POST",
+      url: `/api/topics/${id}/participants`,
+      payload: { lobbyId: id, token: "host" },
+    });
+    expect(result.json().readiness.version).not.toBe(initial.version);
+    expect(
+      result
+        .json()
+        .readiness.debaters.every((p: { ready: boolean }) => !p.ready),
+    ).toBe(true);
+  });
 });

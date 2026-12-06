@@ -153,6 +153,11 @@ test("live public topic creation, discovery, joining, and closure show no errors
         .locator("video"),
     ).toBeVisible();
     await expect(
+      guest.getByText("Second debater: Not ready", { exact: true }),
+    ).toBeVisible();
+    await guest.getByRole("button", { name: "Ready", exact: true }).click();
+    await second.getByRole("button", { name: "Ready", exact: true }).click();
+    await expect(
       page.getByRole("button", { name: "Start debate", exact: true }),
     ).toBeEnabled();
     await page.getByRole("button", { name: "Start debate" }).click();

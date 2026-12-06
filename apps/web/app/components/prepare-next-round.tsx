@@ -16,22 +16,22 @@ export function PrepareNextRound({
   return (
     <section
       aria-label="Next round"
-      className="col-span-full flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-background p-3"
+      className="mt-3 flex flex-wrap items-center gap-2"
     >
-      <p className="text-sm text-muted-foreground">
-        {isHost
-          ? "Continue in this lobby with the same participants. Debater positions can change while waiting."
-          : "Waiting for the host to prepare the next round."}
-      </p>
       {isHost ? (
         <Button type="button" disabled={pending || !ready} onClick={onPrepare}>
           {pending
-            ? "Preparing next round…"
+            ? "Continuing to next round…"
             : retry
-              ? "Retry preparation"
-              : "Prepare Next Round"}
+              ? "Retry next round"
+              : "Continue to Next Round"}
         </Button>
       ) : null}
+      <p className="text-sm text-muted-foreground">
+        {isHost
+          ? "Continue with this group. Change debaters while waiting."
+          : "Waiting for the host to continue to the next round."}
+      </p>
     </section>
   );
 }

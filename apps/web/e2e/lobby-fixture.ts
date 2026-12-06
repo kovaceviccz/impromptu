@@ -38,7 +38,12 @@ export const test = base.extend<{ trackLobby: (join: JoinResult) => void }>({
           },
         );
         // Closing a created lobby also removes its other memberships.
-        if (!response.ok() && response.status() !== 404)
+        // A built-in room reset revokes credentials from its previous session.
+        if (
+          !response.ok() &&
+          response.status() !== 404 &&
+          response.status() !== 401
+        )
           throw new Error(`Lobby cleanup failed: ${response.status()}`);
       }
     },

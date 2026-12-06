@@ -15,6 +15,7 @@ export type DebateParticipantResult = {
 };
 
 export interface DebateResultStore {
+  clearHistory(lobbyId: string): Promise<void>;
   completeRound(summary: CompletedRound): Promise<void>;
   roundsFor(lobbyId: string): Promise<CompletedRound[]>;
   recordResults(
@@ -45,6 +46,10 @@ export function createMemoryDebateResultStore(): DebateResultStore {
   const history = new Map<string, CompletedRound>();
 
   const store: DebateResultStore = {
+    async clearHistory(lobbyId) {
+      for (const [id, summary] of history)
+        if (summary.lobbyId === lobbyId) history.delete(id);
+    },
     async completeRound(summary) {
       if (history.has(summary.roundId)) return;
       const snapshot = structuredClone(summary);

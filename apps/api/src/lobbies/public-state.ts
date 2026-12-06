@@ -1,22 +1,40 @@
+import { randomUUID } from "node:crypto";
+import type { RoundPrompt } from "../topics/contract.js";
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
 
 export type PublicLobbyState = {
   topicId: string;
+  sessionId?: string | null;
+  emptySince?: Date | null;
   hostIdentity: string | null;
   state: LobbyState;
   roundId?: string | null;
+  currentPrompt?: RoundPrompt | null;
   roundEndsAt?: Date | null;
   voting?: Voting | null;
 };
 
 export interface PublicLobbyStateStore {
+  list(): Promise<PublicLobbyState[]>;
+  markEmpty(
+    topicId: string,
+    sessionId: string | null,
+    since: Date | null,
+  ): Promise<boolean>;
+  reset(topicId: string, sessionId: string | null): Promise<boolean>;
   claimHost(topicId: string, identity: string): Promise<PublicLobbyState>;
   find(topicId: string): Promise<PublicLobbyState | undefined>;
   updateHost(
     topicId: string,
     expectedIdentity: string,
     identity: string | null,
+  ): Promise<boolean>;
+  updatePrompt(
+    id: string,
+    roundId: string | null,
+    host: string,
+    prompt: RoundPrompt,
   ): Promise<boolean>;
   updateState(
     topicId: string,
@@ -44,6 +62,41 @@ export function createMemoryPublicLobbyStateStore(
   const states = new Map(initial.map((state) => [state.topicId, state]));
 
   return {
+    async list() {
+      return [...states.values()];
+    },
+    async markEmpty(topicId, sessionId, since) {
+      const current = states.get(topicId);
+      if (
+        !current ||
+        current.state === "EMPTY" ||
+        (current.sessionId ?? null) !== sessionId
+      )
+        return false;
+      states.set(topicId, { ...current, emptySince: since });
+      return true;
+    },
+    async reset(topicId, sessionId) {
+      const current = states.get(topicId);
+      if (
+        !current ||
+        current.state === "EMPTY" ||
+        (current.sessionId ?? null) !== sessionId
+      )
+        return false;
+      states.set(topicId, {
+        topicId,
+        state: "EMPTY",
+        sessionId: randomUUID(),
+        emptySince: null,
+        hostIdentity: null,
+        roundId: null,
+        currentPrompt: null,
+        roundEndsAt: null,
+        voting: null,
+      });
+      return true;
+    },
     async claimHost(topicId, identity) {
       const current = states.get(topicId) ?? {
         topicId,
@@ -52,7 +105,15 @@ export function createMemoryPublicLobbyStateStore(
       };
       const claimed =
         current.hostIdentity === null
-          ? { ...current, hostIdentity: identity }
+          ? {
+              ...current,
+              hostIdentity: identity,
+              state:
+                current.state === "EMPTY"
+                  ? ("WAITING" as const)
+                  : current.state,
+              emptySince: null,
+            }
           : current;
       states.set(topicId, claimed);
       return claimed;
@@ -64,6 +125,18 @@ export function createMemoryPublicLobbyStateStore(
       const current = states.get(topicId);
       if (!current || current.hostIdentity !== expectedIdentity) return false;
       states.set(topicId, { ...current, hostIdentity: identity });
+      return true;
+    },
+    async updatePrompt(id, roundId, host, prompt) {
+      const current = states.get(id);
+      if (
+        !current ||
+        current.state !== "WAITING" ||
+        (current.roundId ?? null) !== roundId ||
+        current.hostIdentity !== host
+      )
+        return false;
+      states.set(id, { ...current, currentPrompt: structuredClone(prompt) });
       return true;
     },
     async updateState(

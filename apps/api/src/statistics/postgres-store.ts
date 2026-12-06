@@ -10,6 +10,14 @@ export function createPostgresDebateResultStore(
   orm: MikroORM,
 ): DebateResultStore {
   return {
+    async clearHistory(lobbyId) {
+      await orm.em
+        .fork()
+        .getConnection()
+        .execute('delete from "lobby_round_history" where "lobby_id" = ?', [
+          lobbyId,
+        ]);
+    },
     async completeRound(summary) {
       await orm.em.fork().transactional(async (em) => {
         const inserted: unknown[] = await em.execute(

@@ -100,14 +100,22 @@ export const joinBodySchema = z.discriminatedUnion("intent", [
   }),
 ]);
 
+// Shared by lobby creation and changing the current round's prompt.
+export const roundPromptSchema = z.strictObject({
+  title: z.string().trim().min(1).max(80),
+  sides: z.tuple([
+    z.string().trim().min(1).max(120),
+    z.string().trim().min(1).max(120),
+  ]),
+  category: topicCategorySchema,
+});
+export type RoundPrompt = z.output<typeof roundPromptSchema>;
+
 export const lobbyCreateBodySchema = z.discriminatedUnion("intent", [
   z.strictObject({
-    name: z.string().trim().min(1).max(80),
-    sides: z.tuple([
-      z.string().trim().min(1).max(120),
-      z.string().trim().min(1).max(120),
-    ]),
-    category: topicCategorySchema,
+    name: roundPromptSchema.shape.title,
+    sides: roundPromptSchema.shape.sides,
+    category: roundPromptSchema.shape.category,
     tags: lobbyTagsSchema.default([]),
     visibility: topicVisibilitySchema,
     displayName: z.string().trim().min(1).max(40),
@@ -115,12 +123,9 @@ export const lobbyCreateBodySchema = z.discriminatedUnion("intent", [
     sideIndex: debateSideSchema,
   }),
   z.strictObject({
-    name: z.string().trim().min(1).max(80),
-    sides: z.tuple([
-      z.string().trim().min(1).max(120),
-      z.string().trim().min(1).max(120),
-    ]),
-    category: topicCategorySchema,
+    name: roundPromptSchema.shape.title,
+    sides: roundPromptSchema.shape.sides,
+    category: roundPromptSchema.shape.category,
     tags: lobbyTagsSchema.default([]),
     visibility: topicVisibilitySchema,
     displayName: z.string().trim().min(1).max(40),
@@ -169,6 +174,7 @@ export const joinCodeBodySchema = z.discriminatedUnion("intent", [
 ]);
 
 export const joinResultSchema = z.strictObject({
+  sessionId: z.uuid().optional(),
   voteEligible: z.boolean().optional(),
   lobbyId: z.string().min(1),
   lobbyName: z.string().min(1).optional(),
@@ -258,8 +264,24 @@ export const votingSummarySchema = z.strictObject({
   selectedVote: z.enum(["0", "1"]).nullable(),
 });
 
+export const debaterReadinessSchema = z.strictObject({
+  version: z.uuid(),
+  roundId: z.uuid().nullable(),
+  debaters: z.array(
+    z.strictObject({
+      identity: z.string().min(1),
+      displayName: z.string().min(1),
+      sideIndex: debateSideSchema,
+      ready: z.boolean(),
+    }),
+  ),
+});
+export type DebaterReadiness = z.output<typeof debaterReadinessSchema>;
+
 export const roomParticipantsResultSchema = z.strictObject({
+  readiness: debaterReadinessSchema.optional(),
   completedRounds: z.array(completedRoundSchema).optional(),
+  currentPrompt: roundPromptSchema.optional(),
   ...votingSummarySchema.partial().shape,
   roundEndsAt: z.string().nullable().optional(),
   hostIdentity: z.string().nullable(),
@@ -275,6 +297,24 @@ export const roomParticipantsResultSchema = z.strictObject({
 });
 
 export const topicContracts = {
+  setReadiness: {
+    method: "POST",
+    path: "/api/topics/:topicId/readiness",
+    params: topicParamsSchema,
+    body: roomParticipantsRequestSchema.extend({
+      roundId: z.uuid().nullable(),
+      version: z.uuid(),
+      ready: z.boolean(),
+    }),
+    response: debaterReadinessSchema,
+    errors: {
+      401: errorSchema,
+      403: errorSchema,
+      404: errorSchema,
+      409: errorSchema,
+      503: errorSchema,
+    },
+  },
   invitation: {
     method: "POST",
     path: "/api/topics/:topicId/invitation",
@@ -334,6 +374,23 @@ export const topicContracts = {
     body: lobbyCreateBodySchema,
     response: joinResultSchema,
     errors: { 409: errorSchema },
+  },
+  changePrompt: {
+    method: "POST",
+    path: "/api/topics/:topicId/prompt",
+    params: topicParamsSchema,
+    body: leaveBodySchema.extend({
+      roundId: z.uuid().nullable(),
+      prompt: roundPromptSchema,
+    }),
+    response: roundPromptSchema,
+    errors: {
+      401: errorSchema,
+      403: errorSchema,
+      404: errorSchema,
+      409: errorSchema,
+      503: errorSchema,
+    },
   },
   prepareNextRound: {
     method: "POST",

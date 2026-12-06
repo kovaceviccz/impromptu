@@ -103,6 +103,11 @@ export async function createTopicLobby(
       id,
       topicId: id,
       name: input.name,
+      currentPrompt: {
+        title: input.name,
+        sides: input.sides,
+        category: input.category,
+      },
       side0: input.sides[0],
       side1: input.sides[1],
       category: input.category,

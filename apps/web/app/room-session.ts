@@ -5,24 +5,35 @@ const preferencesKeyFor = (topicId: string) =>
   `impromptu.room-prefs.${topicId}`;
 
 type RoomPreferences = {
+  sessionId?: string;
   displayName?: string;
   vote?: "0" | "1";
   endMode?: "manual" | "timer";
   durationMinutes?: number;
 };
 
-export function roomPreferences(topicId: string): RoomPreferences {
+export function roomPreferences(
+  topicId: string,
+  sessionId?: string | null,
+): RoomPreferences {
   try {
     const raw = sessionStorage.getItem(preferencesKeyFor(topicId));
     if (!raw) return {};
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return {};
+    const storedSession =
+      "sessionId" in value && typeof value.sessionId === "string"
+        ? value.sessionId
+        : undefined;
+    if (sessionId !== undefined && (storedSession ?? null) !== sessionId)
+      return {};
     const displayName = "displayName" in value ? value.displayName : undefined;
     const vote = "vote" in value ? value.vote : undefined;
     const endMode = "endMode" in value ? value.endMode : undefined;
     const durationMinutes =
       "durationMinutes" in value ? value.durationMinutes : undefined;
     return {
+      sessionId: storedSession,
       endMode:
         endMode === "manual" || endMode === "timer" ? endMode : undefined,
       durationMinutes:
@@ -54,7 +65,12 @@ export function updateRoomPreferences(topicId: string, patch: RoomPreferences) {
 /** Room credentials and the creator's code stay in this browser tab. */
 export function rememberRoom(join: JoinResult) {
   try {
+    const preferences = roomPreferences(join.topicId);
+    if ((preferences.sessionId ?? null) !== (join.sessionId ?? null)) {
+      sessionStorage.removeItem(preferencesKeyFor(join.topicId));
+    }
     sessionStorage.setItem(keyFor(join.topicId), JSON.stringify(join));
+    updateRoomPreferences(join.topicId, { sessionId: join.sessionId });
     if (join.role === "spectator" && join.displayName !== "Spectator") {
       updateRoomPreferences(join.topicId, { displayName: join.displayName });
     }

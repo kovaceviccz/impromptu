@@ -1,4 +1,6 @@
 import { PrepareNextRound } from "~/components/prepare-next-round";
+import { RoundPromptEditor } from "~/components/round-prompt-editor";
+import { RoundHistory } from "~/components/round-history";
 import { InvitationTools } from "~/components/invitation-tools";
 import {
   PRODUCT,
@@ -6,8 +8,11 @@ import {
   joinResultSchema,
   chatMessageSchema,
   type ChatMessage,
+  type CompletedRound,
   type LobbyState,
   type RoundResults,
+  type RoundPrompt,
+  type DebaterReadiness,
   type JoinInput,
   type JoinResult,
 } from "@impromptu/api/contracts";
@@ -105,6 +110,7 @@ import {
   endRound,
   prepareNextRound as prepareNextRoundRequest,
   submitVote,
+  setDebaterReadiness,
   getRoomParticipants,
   joinTopic,
   leaveTopic,
@@ -724,6 +730,8 @@ function ParticipantStatus({
   onStatus: (status: {
     hostIdentity: string | null;
     state: LobbyState;
+    currentPrompt?: RoundPrompt;
+    readiness?: DebaterReadiness;
     roundEndsAt?: string | null;
     roundId?: string | null;
     votingEndsAt?: string | null;
@@ -737,6 +745,7 @@ function ParticipantStatus({
   const connection = useConnectionState();
   const room = useRoomContext();
   const [error, setError] = useState<string>();
+  const [completedRounds, setCompletedRounds] = useState<CompletedRound[]>();
   const requestId = useRef(0);
   const connectedOnce = useRef(false);
   const unavailable = useRef(false);
@@ -747,6 +756,7 @@ function ParticipantStatus({
       (status) => {
         if (currentRequest === requestId.current) {
           onStatus(status);
+          setCompletedRounds(status.completedRounds ?? []);
           setError(undefined);
         }
       },
@@ -782,28 +792,64 @@ function ParticipantStatus({
       room.off(RoomEvent.RoomMetadataChanged, refresh);
     };
   }, [refresh, room]);
-  if (!error) return null;
+  useEffect(() => {
+    const received = (
+      _payload: Uint8Array,
+      _participant: unknown,
+      _kind: unknown,
+      topic?: string,
+    ) => {
+      if (topic === "impromptu.readiness") refresh();
+    };
+    room.on(RoomEvent.DataReceived, received);
+    room.on(RoomEvent.ParticipantDisconnected, refresh);
+    room.on(RoomEvent.ParticipantConnected, refresh);
+    return () => {
+      room.off(RoomEvent.DataReceived, received);
+      room.off(RoomEvent.ParticipantDisconnected, refresh);
+      room.off(RoomEvent.ParticipantConnected, refresh);
+    };
+  }, [refresh, room]);
   return (
-    <Alert className="col-span-full" variant="destructive">
-      <AlertDescription>{error}</AlertDescription>
-      <Button type="button" variant="outline" size="sm" onClick={refresh}>
-        Retry participant list
-      </Button>
-    </Alert>
+    <div className="relative flex items-center">
+      <RoundHistory
+        rounds={completedRounds}
+        error={!!error}
+        onRetry={refresh}
+      />
+      {error ? (
+        <Alert
+          className="absolute top-full right-0 z-20 mt-2 w-72 bg-background"
+          variant="destructive"
+        >
+          <AlertDescription>{error}</AlertDescription>
+          <Button type="button" variant="outline" size="sm" onClick={refresh}>
+            Retry participant list
+          </Button>
+        </Alert>
+      ) : null}
+    </div>
   );
 }
 
 function LobbyStatus({
+  readiness,
+  changingReadiness,
+  onReady,
   join,
   onStart,
   starting,
   children,
 }: {
   children?: ReactNode;
+  readiness?: DebaterReadiness;
+  changingReadiness: boolean;
+  onReady: (ready: boolean) => void;
   join: JoinResult;
   onStart: () => void;
   starting: boolean;
 }) {
+  const connected = useConnectionState() === ConnectionState.Connected;
   const participants = useRoomParticipants(join);
   const debaterCount = assignDebaters(participants, join).size;
   const hasSpectator = participants.some(
@@ -812,22 +858,80 @@ function LobbyStatus({
   const isLobbyHost = join.hostIdentity === join.participantIdentity;
 
   if (join.state !== "WAITING") return null;
-  if (!isLobbyHost)
-    return (
-      <p className="mt-3 text-sm text-muted-foreground">
-        Waiting for the host to start.
-      </p>
+  const ownReadiness = readiness?.debaters.find(
+    (p) => p.identity === join.participantIdentity,
+  );
+  const bothReady =
+    readiness?.debaters.length === 2 &&
+    readiness.debaters.every(
+      (p) =>
+        p.ready &&
+        participants.some(
+          (participant) =>
+            participant.identity === p.identity &&
+            publishes(participant, join) &&
+            sideOf(participant, join) === String(p.sideIndex),
+        ),
     );
   return (
-    <div className="mt-3 grid grid-cols-2 gap-2">
-      {children}
-      <Button
-        disabled={starting || debaterCount !== 2 || !hasSpectator}
-        type="button"
-        onClick={onStart}
-      >
-        {starting ? "Starting…" : "Start debate"}
-      </Button>
+    <div className="mt-3 space-y-3">
+      <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+        {([0, 1] as const).map((side) => {
+          const debater = readiness?.debaters.find((p) => p.sideIndex === side);
+          return (
+            <Badge
+              key={side}
+              variant={debater?.ready ? "default" : "secondary"}
+            >
+              {debater?.displayName ?? `Debater ${side + 1}`}:{" "}
+              {debater?.ready ? "Ready" : "Not ready"}
+            </Badge>
+          );
+        })}
+        {join.role === "debater" ? (
+          <Button
+            type="button"
+            variant="outline"
+            aria-pressed={ownReadiness?.ready ?? false}
+            disabled={!connected || !ownReadiness || changingReadiness}
+            onClick={() => onReady(!ownReadiness?.ready)}
+          >
+            {changingReadiness
+              ? "Updating readiness…"
+              : ownReadiness?.ready
+                ? "Not Ready"
+                : "Ready"}
+          </Button>
+        ) : null}
+      </div>
+      {isLobbyHost ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            disabled={
+              !connected ||
+              starting ||
+              changingReadiness ||
+              debaterCount !== 2 ||
+              !hasSpectator ||
+              !bothReady
+            }
+            type="button"
+            onClick={onStart}
+          >
+            {starting ? "Starting…" : "Start debate"}
+          </Button>
+          {children}
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Waiting for the host to start.
+        </p>
+      )}
+      {!bothReady ? (
+        <p className="text-sm text-muted-foreground">
+          Both debaters must be ready before the round can start.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -1590,18 +1694,27 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   const [privateLobbyClosed, setPrivateLobbyClosed] = useState(false);
   const [mediaPermissionFailed, setMediaPermissionFailed] = useState(false);
   const [startingDebate, setStartingDebate] = useState(false);
+  const [readiness, setReadiness] = useState<DebaterReadiness>();
+  const [changingReadiness, setChangingReadiness] = useState(false);
+  const readinessPending = useRef(false);
   const [roundSettingsOpen, setRoundSettingsOpen] = useState(false);
+  const [topicDialogOpen, setTopicDialogOpen] = useState(false);
   const [endMode, setEndMode] = useState(
-    () => roomPreferences(initialJoin.topicId).endMode ?? "manual",
+    () =>
+      roomPreferences(initialJoin.topicId, initialJoin.sessionId ?? null)
+        .endMode ?? "manual",
   );
   const [durationMinutes, setDurationMinutes] = useState(
-    () => roomPreferences(initialJoin.topicId).durationMinutes ?? 5,
+    () =>
+      roomPreferences(initialJoin.topicId, initialJoin.sessionId ?? null)
+        .durationMinutes ?? 5,
   );
   const [preparingRound, setPreparingRound] = useState(false);
   const [prepareRetry, setPrepareRetry] = useState<string | null>(null);
   const preparePending = useRef(false);
   const [roundEndsAt, setRoundEndsAt] = useState<string | null>();
   const [voting, setVoting] = useState<VotingStatus>({});
+  const [currentPrompt, setCurrentPrompt] = useState<RoundPrompt>();
   const currentRound = useRef({ id: voting.roundId, state: join.state });
   useEffect(() => {
     currentRound.current = { id: voting.roundId, state: join.state };
@@ -1689,6 +1802,8 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
     (status: {
       hostIdentity: string | null;
       state: LobbyState;
+      currentPrompt?: RoundPrompt;
+      readiness?: DebaterReadiness;
       roundEndsAt?: string | null;
       roundId?: string | null;
       votingEndsAt?: string | null;
@@ -1697,13 +1812,21 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       results?: RoundResults | null;
       voteEligible?: boolean;
     }) => {
+      setReadiness(status.readiness);
       setRoundEndsAt(status.roundEndsAt);
+      if (status.currentPrompt) setCurrentPrompt(status.currentPrompt);
       setVoting(status);
       setNow(Date.now());
       setJoin((current) => ({
         ...current,
         hostIdentity: status.hostIdentity,
         state: status.state,
+        ...(status.currentPrompt
+          ? {
+              topicTitle: status.currentPrompt.title,
+              sides: status.currentPrompt.sides,
+            }
+          : {}),
         ...(status.voteEligible !== undefined
           ? { voteEligible: status.voteEligible }
           : {}),
@@ -1711,6 +1834,36 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
     },
     [],
   );
+
+  async function changeReadiness(ready: boolean) {
+    if (!readiness || readinessPending.current || join.state !== "WAITING")
+      return;
+    readinessPending.current = true;
+    setChangingReadiness(true);
+    setRoomError(undefined);
+    try {
+      const result = await setDebaterReadiness(join.topicId, {
+        lobbyId: join.lobbyId,
+        token: join.token,
+        roundId: readiness.roundId,
+        version: readiness.version,
+        ready,
+      });
+      setReadiness((current) =>
+        current?.version === result.version ? result : current,
+      );
+    } catch (cause) {
+      if (!onPrivateLobbyNotFound(cause))
+        setRoomError(
+          cause instanceof Error
+            ? cause.message
+            : "Readiness could not be updated. Try again.",
+        );
+    } finally {
+      readinessPending.current = false;
+      setChangingReadiness(false);
+    }
+  }
 
   async function prepareRound() {
     const targetRoundId = prepareRetry ?? voting.roundId;
@@ -1821,6 +1974,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
     if (result.role === "debater") {
       updateRoomPreferences(join.topicId, { vote: undefined });
     }
+    setReadiness(undefined);
     setJoin({
       ...result,
       isCreator: previous.isCreator,
@@ -1874,15 +2028,25 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               {PRODUCT.name}
             </p>
             <h1 className="font-editorial text-xl leading-snug font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-2xl">
-              {join.lobbyName ?? join.topicTitle}
+              {join.topicTitle}
             </h1>
+            {join.lobbyName && join.lobbyName !== join.topicTitle ? (
+              <p className="text-sm text-muted-foreground">
+                Lobby: {join.lobbyName}
+              </p>
+            ) : null}
             {join.state === "DEBATE_IN_PROGRESS" ? (
               <p className="col-span-full text-sm text-muted-foreground sm:row-start-3">
                 Debate in progress ...
               </p>
             ) : null}
           </div>
-          <div className="flex min-w-0 items-center justify-self-end gap-1 sm:gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-end justify-self-end gap-1 sm:gap-2">
+            <ParticipantStatus
+              join={join}
+              onPrivateLobbyNotFound={onPrivateLobbyNotFound}
+              onStatus={updateLobbyStatus}
+            />
             <InvitationTools join={join} />
             {join.state === "WAITING" ? (
               <DevicePreview className="size-12" />
@@ -1895,23 +2059,6 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               onPrivateLobbyNotFound={onPrivateLobbyNotFound}
             />
           </div>
-          {join.state === "DEBATE_IN_PROGRESS" && roundEndsAt ? (
-            <RoundCountdown endsAt={roundEndsAt} />
-          ) : null}
-          {join.state === "DEBATE_IN_PROGRESS" &&
-          join.hostIdentity === join.participantIdentity &&
-          roundEndsAt === null ? (
-            <div>
-              <Button
-                disabled={endingRound || !voting.roundId}
-                type="button"
-                variant="secondary"
-                onClick={() => void endActiveRound()}
-              >
-                {endingRound ? "Ending round…" : "End round"}
-              </Button>
-            </div>
-          ) : null}
           {join.state === "VOTING" || join.state === "ENDED" ? (
             <output
               aria-live="polite"
@@ -1924,23 +2071,6 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
                   : "Audience voting is open"}
             </output>
           ) : null}
-          {join.state === "ENDED" ||
-          (prepareRetry &&
-            voting.roundId === prepareRetry &&
-            join.state === "WAITING") ? (
-            <PrepareNextRound
-              isHost={join.hostIdentity === join.participantIdentity}
-              pending={preparingRound}
-              ready={!!voting.roundId}
-              retry={!!prepareRetry}
-              onPrepare={() => void prepareRound()}
-            />
-          ) : null}
-          <ParticipantStatus
-            join={join}
-            onPrivateLobbyNotFound={onPrivateLobbyNotFound}
-            onStatus={updateLobbyStatus}
-          />
           {roomError ? (
             <Alert className="col-span-full" variant="destructive">
               <AlertDescription>{roomError}</AlertDescription>
@@ -1954,105 +2084,174 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
             chatMessages={chatMessages}
             onChatMessage={rememberChatMessage}
             lobbyControls={
-              <LobbyStatus
-                join={join}
-                onStart={() => void startDebate()}
-                starting={startingDebate}
-              >
-                <Dialog
-                  open={roundSettingsOpen}
-                  onOpenChange={setRoundSettingsOpen}
+              <>
+                <LobbyStatus
+                  readiness={readiness}
+                  changingReadiness={changingReadiness}
+                  onReady={(ready) => void changeReadiness(ready)}
+                  join={join}
+                  onStart={() => void startDebate()}
+                  starting={startingDebate}
                 >
-                  <DialogTrigger
-                    render={<Button type="button" variant="secondary" />}
+                  <Dialog
+                    open={topicDialogOpen}
+                    onOpenChange={setTopicDialogOpen}
                   >
-                    Round settings
-                  </DialogTrigger>
-                  <span className="col-span-full text-sm text-muted-foreground">
-                    {endMode === "timer"
-                      ? `${durationMinutes} minute timer`
-                      : "Manual ending"}
-                  </span>
-                  <DialogContent>
-                    <DialogHeader>
-                      <DialogTitle>Round settings</DialogTitle>
-                      <DialogDescription>
-                        End the round manually or set a timer. The timer begins
-                        when you start the debate.
-                      </DialogDescription>
-                    </DialogHeader>
-                    <form
-                      className="grid gap-4"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        if (
-                          endMode === "timer" &&
-                          (!Number.isInteger(durationMinutes) ||
-                            durationMinutes < 1 ||
-                            durationMinutes > 60)
-                        )
-                          return;
-                        updateRoomPreferences(join.topicId, {
-                          endMode,
-                          durationMinutes,
-                        });
-                        setRoundSettingsOpen(false);
-                      }}
+                    <DialogTrigger
+                      render={<Button type="button" variant="secondary" />}
                     >
-                      <div className="mt-2 grid gap-3 pb-1">
-                        <div className="grid gap-1.5">
-                          <label htmlFor="round-end-mode">End round by</label>
-                          <select
-                            id="round-end-mode"
-                            className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
-                            value={endMode}
-                            onChange={(event) =>
-                              setEndMode(
-                                event.target.value === "timer"
-                                  ? "timer"
-                                  : "manual",
-                              )
-                            }
-                          >
-                            <option value="manual">End round button</option>
-                            <option value="timer">Timer</option>
-                          </select>
-                        </div>
-                        {endMode === "timer" && (
+                      Change topic
+                    </DialogTrigger>
+                    <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-3xl">
+                      <DialogHeader>
+                        <DialogTitle>Change topic</DialogTitle>
+                        <DialogDescription>
+                          Choose a preset or write a new question and sides. The
+                          saved topic is shared with everyone in this lobby.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <RoundPromptEditor
+                        prompt={
+                          currentPrompt ?? {
+                            title: join.topicTitle,
+                            sides: join.sides,
+                            category: "Miscellaneous",
+                          }
+                        }
+                        topicId={join.topicId}
+                        lobbyId={join.lobbyId}
+                        token={join.token}
+                        roundId={voting.roundId ?? null}
+                        onSaved={() => {
+                          setReadiness(undefined);
+                          setTopicDialogOpen(false);
+                        }}
+                      />
+                    </DialogContent>
+                  </Dialog>
+                  <Dialog
+                    open={roundSettingsOpen}
+                    onOpenChange={setRoundSettingsOpen}
+                  >
+                    <DialogTrigger
+                      render={<Button type="button" variant="secondary" />}
+                    >
+                      Round settings
+                    </DialogTrigger>
+                    <span className="text-sm text-muted-foreground">
+                      {endMode === "timer"
+                        ? `${durationMinutes} minute timer`
+                        : "Manual ending"}
+                    </span>
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Round settings</DialogTitle>
+                        <DialogDescription>
+                          End the round manually or set a timer. The timer
+                          begins when you start the debate.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <form
+                        className="grid gap-4"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          if (
+                            endMode === "timer" &&
+                            (!Number.isInteger(durationMinutes) ||
+                              durationMinutes < 1 ||
+                              durationMinutes > 60)
+                          )
+                            return;
+                          updateRoomPreferences(join.topicId, {
+                            endMode,
+                            durationMinutes,
+                          });
+                          setRoundSettingsOpen(false);
+                        }}
+                      >
+                        <div className="mt-2 grid gap-3 pb-1">
                           <div className="grid gap-1.5">
-                            <label htmlFor="round-duration">
-                              Round duration in minutes
-                            </label>
-                            <Input
-                              id="round-duration"
-                              aria-describedby="round-duration-help"
-                              type="number"
-                              required
-                              min={1}
-                              max={60}
-                              step={1}
-                              value={durationMinutes}
+                            <label htmlFor="round-end-mode">End round by</label>
+                            <select
+                              id="round-end-mode"
+                              className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+                              value={endMode}
                               onChange={(event) =>
-                                setDurationMinutes(Number(event.target.value))
+                                setEndMode(
+                                  event.target.value === "timer"
+                                    ? "timer"
+                                    : "manual",
+                                )
                               }
-                            />
-                            <span
-                              id="round-duration-help"
-                              className="text-xs text-muted-foreground"
                             >
-                              Choose between 1 and 60 minutes. The timer starts
-                              with the debate.
-                            </span>
+                              <option value="manual">End round button</option>
+                              <option value="timer">Timer</option>
+                            </select>
                           </div>
-                        )}
-                      </div>
-                      <DialogFooter>
-                        <Button type="submit">Done</Button>
-                      </DialogFooter>
-                    </form>
-                  </DialogContent>
-                </Dialog>
-              </LobbyStatus>
+                          {endMode === "timer" && (
+                            <div className="grid gap-1.5">
+                              <label htmlFor="round-duration">
+                                Round duration in minutes
+                              </label>
+                              <Input
+                                id="round-duration"
+                                aria-describedby="round-duration-help"
+                                type="number"
+                                required
+                                min={1}
+                                max={60}
+                                step={1}
+                                value={durationMinutes}
+                                onChange={(event) =>
+                                  setDurationMinutes(Number(event.target.value))
+                                }
+                              />
+                              <span
+                                id="round-duration-help"
+                                className="text-xs text-muted-foreground"
+                              >
+                                Choose between 1 and 60 minutes. The timer
+                                starts with the debate.
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <DialogFooter>
+                          <Button type="submit">Done</Button>
+                        </DialogFooter>
+                      </form>
+                    </DialogContent>
+                  </Dialog>
+                </LobbyStatus>
+                {join.state === "DEBATE_IN_PROGRESS" && roundEndsAt ? (
+                  <RoundCountdown endsAt={roundEndsAt} />
+                ) : null}
+                {join.state === "DEBATE_IN_PROGRESS" &&
+                join.hostIdentity === join.participantIdentity &&
+                roundEndsAt === null ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <Button
+                      disabled={endingRound || !voting.roundId}
+                      type="button"
+                      onClick={() => void endActiveRound()}
+                    >
+                      {endingRound ? "Ending round…" : "End round"}
+                    </Button>
+                  </div>
+                ) : null}
+                {join.state === "ENDED" ||
+                (prepareRetry &&
+                  voting.roundId === prepareRetry &&
+                  join.state === "WAITING") ? (
+                  <PrepareNextRound
+                    isHost={join.hostIdentity === join.participantIdentity}
+                    pending={preparingRound}
+                    ready={!!voting.roundId}
+                    retry={!!prepareRetry}
+                    onPrepare={() => void prepareRound()}
+                  />
+                ) : null}
+              </>
             }
             voting={voting}
             votingClosed={votingClosed}
@@ -2092,12 +2291,18 @@ export default function Debate() {
     (!incoming ||
       (!("code" in incoming) &&
         incoming.participantIdentity === saved.participantIdentity &&
-        incoming.lobbyId === saved.lobbyId))
+        incoming.lobbyId === saved.lobbyId &&
+        incoming.sessionId === saved.sessionId))
       ? saved
       : incoming;
   if (!result) return <Navigate to="/" replace />;
 
   if ("code" in result) return <Navigate to="/" replace />;
 
-  return <DebateExperience join={result} key={result.participantIdentity} />;
+  return (
+    <DebateExperience
+      join={result}
+      key={`${result.participantIdentity}:${result.sessionId ?? "legacy"}`}
+    />
+  );
 }
