@@ -1,3 +1,4 @@
+import type { RoundPrompt } from "../topics/contract.js";
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
 import type { SpeakingTurns } from "../topics/turns.js";
@@ -16,6 +17,8 @@ export type PrivateLobbyRecord = {
   tags?: LobbyTag[];
   visibility?: "public" | "private";
   state: LobbyState;
+  roundId?: string | null;
+  currentPrompt?: RoundPrompt | null;
   roundEndsAt?: Date | null;
   turns?: SpeakingTurns | null;
   voting?: Voting | null;
@@ -31,12 +34,20 @@ export interface PrivateLobbyStore {
   hasCreatedName(name: string): Promise<boolean>;
   findByCodeHash(codeHash: string): Promise<PrivateLobbyRecord | undefined>;
   findById(id: string): Promise<PrivateLobbyRecord | undefined>;
+  updatePrompt(
+    id: string,
+    roundId: string | null,
+    host: string,
+    prompt: RoundPrompt,
+  ): Promise<boolean>;
   updateState(
     id: string,
     expectedState: LobbyState,
     state: LobbyState,
     roundEndsAt?: Date | null,
     voting?: Voting | null,
+    roundId?: string,
+    expectedRoundId?: string | null,
     turns?: SpeakingTurns | null,
   ): Promise<boolean>;
   delete(id: string): Promise<void>;
@@ -45,6 +56,7 @@ export interface PrivateLobbyStore {
   submitVote(
     id: string,
     identity: string,
+    roundId: string,
     choice: "0" | "1" | null,
   ): Promise<boolean>;
   close(): Promise<void>;
@@ -96,12 +108,40 @@ export function createMemoryPrivateLobbyStore(
     async findById(id) {
       return lobbies.get(id);
     },
-    async updateState(id, expectedState, state, roundEndsAt, voting, turns) {
+    async updatePrompt(id, roundId, host, prompt) {
+      const current = lobbies.get(id);
+      if (
+        !current ||
+        current.state !== "WAITING" ||
+        (current.roundId ?? null) !== roundId ||
+        current.creatorIdentity !== host
+      )
+        return false;
+      lobbies.set(id, { ...current, currentPrompt: structuredClone(prompt) });
+      return true;
+    },
+    async updateState(
+      id,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      roundId,
+      expectedRoundId,
+      turns,
+    ) {
       const lobby = lobbies.get(id);
-      if (!lobby || lobby.state !== expectedState) return false;
+      if (
+        !lobby ||
+        lobby.state !== expectedState ||
+        (expectedRoundId !== undefined &&
+          (lobby.roundId ?? null) !== expectedRoundId)
+      )
+        return false;
       lobbies.set(id, {
         ...lobby,
         state,
+        ...(roundId !== undefined ? { roundId } : {}),
         ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
         ...(voting !== undefined ? { voting } : {}),
         ...(turns !== undefined ? { turns } : {}),
@@ -127,9 +167,14 @@ export function createMemoryPrivateLobbyStore(
           Date.parse(lobby.voting.endsAt) <= now.getTime(),
       );
     },
-    async submitVote(id, identity, choice) {
+    async submitVote(id, identity, roundId, choice) {
       const current = lobbies.get(id);
-      if (!current || current.state !== "VOTING") return false;
+      if (
+        !current ||
+        current.state !== "VOTING" ||
+        current.voting?.roundId !== roundId
+      )
+        return false;
       const voting = recordVote(current.voting, identity, choice, new Date());
       if (!voting) return false;
       lobbies.set(id, { ...current, voting });

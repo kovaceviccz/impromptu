@@ -22,6 +22,7 @@ const SIDE_ATTRIBUTE = "debate.side";
 const RESERVATION_MS = 30_000;
 
 export type RoomParticipant = {
+  connectionId?: string;
   avatar?: Avatar | null;
   displayName: string;
   identity: string;
@@ -115,6 +116,7 @@ export function createLiveKitGateway(
               participant.name ||
               (role === "debater" ? "Debater" : "Spectator"),
             identity: participant.identity,
+            connectionId: participant.sid,
             role,
             sideIndex:
               participant.attributes[SIDE_ATTRIBUTE] === "0"
@@ -188,6 +190,8 @@ export function createLiveKitGateway(
 export function createRoleAllocator(
   livekit: LiveKitGateway,
   tokenTtlSeconds: number,
+  roomForLobby: (lobbyId: string) => Promise<string> = async (id) =>
+    `debate-${id}`,
 ) {
   const pending = new Map<string, Map<string, Reservation>>();
   const locks = new Map<string, Promise<void>>();
@@ -211,9 +215,9 @@ export function createRoleAllocator(
   }
 
   async function occupancy(lobbyId: string, replacingIdentity?: string) {
-    const active = (await livekit.listParticipants(`debate-${lobbyId}`)).filter(
-      (participant) => participant.identity !== replacingIdentity,
-    );
+    const active = (
+      await livekit.listParticipants(await roomForLobby(lobbyId))
+    ).filter((participant) => participant.identity !== replacingIdentity);
     const activeDebaters = new Set(
       active
         .filter((participant) => participant.role === "debater")
@@ -269,6 +273,11 @@ export function createRoleAllocator(
   }
 
   return {
+    reset(lobbyId: string) {
+      return inLobbyLock(lobbyId, async () => {
+        pending.delete(lobbyId);
+      });
+    },
     status(lobbyId: string) {
       return inLobbyLock(lobbyId, async () => {
         const {
@@ -307,7 +316,7 @@ export function createRoleAllocator(
           displayName,
           identity,
           role,
-          roomName: `debate-${lobbyId}`,
+          roomName: await roomForLobby(lobbyId),
           sideIndex: null,
           canVote,
           avatar,
@@ -345,7 +354,7 @@ export function createRoleAllocator(
             displayName,
             identity,
             role,
-            roomName: `debate-${lobbyId}`,
+            roomName: await roomForLobby(lobbyId),
             sideIndex,
             avatar,
           });

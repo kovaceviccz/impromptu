@@ -10,12 +10,22 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_DB: postgres
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    # Copy the bind-mounted bootstrap file before sourcing it: some desktop
+    # filesystems expose executable bits but prohibit executing mounted files.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        cp /opt/impromptu/init-databases.sh /docker-entrypoint-initdb.d/10-databases.sh
+        chmod 0644 /docker-entrypoint-initdb.d/10-databases.sh
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - --
     command: [postgres, -c, password_encryption=scram-sha-256]
     ports:
       - "127.0.0.1:${POSTGRES_BIND_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./scripts/init-databases.sh:/docker-entrypoint-initdb.d/10-databases.sh:ro
+      - ./scripts/init-databases.sh:/opt/impromptu/init-databases.sh:ro
     healthcheck:
       test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
       interval: 5s

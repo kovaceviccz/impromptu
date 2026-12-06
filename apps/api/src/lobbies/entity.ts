@@ -1,3 +1,4 @@
+import type { RoundPrompt } from "../topics/contract.js";
 import type { Voting } from "./voting.js";
 import { EntitySchema } from "@mikro-orm/core";
 
@@ -15,6 +16,8 @@ export class PrivateLobbyEntity {
   tags!: LobbyTag[];
   visibility!: "public" | "private";
   state!: LobbyState;
+  roundId!: string | null;
+  currentPrompt!: RoundPrompt | null;
   roundEndsAt!: Date | null;
   turns!: SpeakingTurns | null;
   voting!: Voting | null;
@@ -93,7 +96,14 @@ export const PrivateLobbySchema = new EntitySchema<PrivateLobbyEntity>({
       defaultRaw: "'{}'",
     },
     visibility: { type: "string", columnType: "text", defaultRaw: "'private'" },
+    currentPrompt: {
+      type: "json",
+      columnType: "jsonb",
+      fieldName: "current_prompt",
+      nullable: true,
+    },
     voting: { type: "json", columnType: "jsonb", nullable: true },
+    roundId: { type: "uuid", fieldName: "round_id", nullable: true },
     roundEndsAt: { type: Date, fieldName: "round_ends_at", nullable: true },
     turns: { type: "json", columnType: "jsonb", nullable: true },
     state: {

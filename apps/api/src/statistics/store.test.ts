@@ -40,3 +40,59 @@ describe("debate statistics", () => {
     });
   });
 });
+
+it("keeps completed rounds immutable, ordered, and independent of account statistics retries", async () => {
+  const store = createMemoryDebateResultStore();
+  const summary = {
+    lobbyId: "lobby",
+    roundId: "round-2",
+    prompt: "Original prompt",
+    sides: ["For", "Against"] as [string, string],
+    debaters: [
+      { identity: "ada", name: "Ada", votes: 0 },
+      { identity: "grace", name: "Grace", votes: 0 },
+    ] as [
+      { identity: string; name: string; votes: number },
+      { identity: string; name: string; votes: number },
+    ],
+    winningSide: null,
+    completedAt: "2026-11-17T12:02:00.000Z",
+  };
+  await Promise.all([
+    store.completeRound(summary),
+    store.completeRound({ ...summary, prompt: "Duplicate" }),
+  ]);
+  summary.prompt = "Changed next round";
+  summary.debaters[0].name = "Changed name";
+  await store.completeRound({
+    ...summary,
+    roundId: "round-1",
+    completedAt: "2026-11-17T12:01:00.000Z",
+  });
+  await store.completeRound({
+    ...summary,
+    lobbyId: "other-lobby",
+    roundId: "other-round",
+  });
+  const history = await store.roundsFor("lobby");
+  expect(history.map((round) => round.roundId)).toEqual(["round-1", "round-2"]);
+  expect(history[1]).toMatchObject({
+    prompt: "Original prompt",
+    winningSide: null,
+    debaters: [
+      { name: "Ada", votes: 0 },
+      { name: "Grace", votes: 0 },
+    ],
+  });
+  history[1]!.sides[0] = "Modified response";
+  expect((await store.roundsFor("lobby"))[1]!.sides).toEqual([
+    "For",
+    "Against",
+  ]);
+  await expect(store.roundsFor("empty-lobby")).resolves.toEqual([]);
+  await expect(store.statisticsFor("ada")).resolves.toMatchObject({
+    totalDebates: 3,
+    wins: 0,
+    losses: 0,
+  });
+});

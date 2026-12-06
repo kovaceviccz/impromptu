@@ -8,6 +8,7 @@ import {
   type LoginInput,
   type LobbyCreateInput,
   type RegisterInput,
+  type RoundPrompt,
   type StartDebateInput,
   type UpdateAccountInput,
   type UpdateAvatarInput,
@@ -109,9 +110,68 @@ export async function joinTopic(topicId: string, input: JoinInput) {
   return readResponse(response, apiContract.join.response);
 }
 
+export async function setDebaterReadiness(
+  topicId: string,
+  input: {
+    lobbyId: string;
+    token: string;
+    roundId: string | null;
+    version: string;
+    ready: boolean;
+  },
+) {
+  return readResponse(
+    await postJson(
+      apiContract.setReadiness.path.replace(
+        ":topicId",
+        encodeURIComponent(topicId),
+      ),
+      input,
+    ),
+    apiContract.setReadiness.response,
+  );
+}
+
+export async function changeRoundPrompt(
+  topicId: string,
+  input: {
+    lobbyId: string;
+    token: string;
+    roundId: string | null;
+    prompt: RoundPrompt;
+  },
+) {
+  return readResponse(
+    await postJson(
+      apiContract.changePrompt.path.replace(
+        ":topicId",
+        encodeURIComponent(topicId),
+      ),
+      input,
+    ),
+    apiContract.changePrompt.response,
+  );
+}
+
+export async function prepareNextRound(
+  topicId: string,
+  input: { lobbyId: string; token: string; roundId: string },
+) {
+  return readResponse(
+    await postJson(
+      apiContract.prepareNextRound.path.replace(
+        ":topicId",
+        encodeURIComponent(topicId),
+      ),
+      input,
+    ),
+    apiContract.prepareNextRound.response,
+  );
+}
+
 export async function endRound(
   topicId: string,
-  input: { lobbyId: string; token: string },
+  input: { lobbyId: string; token: string; roundId: string },
 ) {
   const response = await postJson(
     apiContract.endRound.path.replace(":topicId", encodeURIComponent(topicId)),
@@ -290,7 +350,12 @@ export async function sendRoomReaction(input: {
 
 export async function submitVote(
   topicId: string,
-  input: { lobbyId: string; token: string; choice: "0" | "1" | null },
+  input: {
+    lobbyId: string;
+    token: string;
+    roundId: string;
+    choice: "0" | "1" | null;
+  },
 ) {
   return readResponse(
     await postJson(

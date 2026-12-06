@@ -1,3 +1,5 @@
+import { createDebaterReadiness } from "../lobbies/readiness.js";
+import { createPublicRoomSessions } from "../lobbies/public-sessions.js";
 import type { ChatMessage } from "./contract.js";
 import {
   linkEmail,
@@ -23,7 +25,10 @@ import {
   type PrivateLobbyRecord,
   type PrivateLobbyStore,
 } from "../lobbies/store.js";
-import type { PublicLobbyStateStore } from "../lobbies/public-state.js";
+import type {
+  PublicLobbyState,
+  PublicLobbyStateStore,
+} from "../lobbies/public-state.js";
 import type { ChatPolicy } from "../chat/policy.js";
 import { findTopic, topics } from "./data.js";
 import {
@@ -33,9 +38,14 @@ import {
   type LiveKitGateway,
 } from "./livekit.js";
 import { votingSummary } from "../lobbies/voting.js";
+import type {
+  JoinResult,
+  TopicCategory,
+  LobbyTag,
+  RoundPrompt,
+} from "./contract.js";
 import { DEFAULT_TURN_SECONDS } from "./turns.js";
 import type { Avatar } from "../accounts/avatar.js";
-import type { JoinResult, TopicCategory, LobbyTag } from "./contract.js";
 import type { AccountStore } from "../accounts/store.js";
 import { SESSION_COOKIE } from "../accounts/routes.js";
 import type { DebateResultStore } from "../statistics/store.js";
@@ -101,6 +111,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   app,
   options,
 ) => {
+  const readiness = createDebaterReadiness();
   // Chat is ephemeral, like the LiveKit audience stream. Keep a bounded ownership
   // ledger for the most recent messages; never trust ownership from the client.
   const messages = new Map<string, { roomName: string; value: ChatMessage }>();
@@ -108,7 +119,25 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   const allocation = createRoleAllocator(
     options.livekit,
     options.tokenTtlSeconds,
+    (id) => publicSessions.roomName(id),
   );
+  const publicSessions = createPublicRoomSessions({
+    state: options.publicLobbyState,
+    results: options.debateResults,
+    livekit: options.livekit,
+    onChange: publishPublicChange,
+    async onReset(id, previousRoom) {
+      const key = `true:${id}`;
+      deadlineVersions.set(key, (deadlineVersions.get(key) ?? 0) + 1);
+      clearTimeout(deadlines.get(key));
+      deadlines.delete(`true:${id}`);
+      readiness.clear(id);
+      await allocation.reset(id);
+      options.chatPolicy.clearRoom(previousRoom);
+      for (const [messageId, message] of messages)
+        if (message.roomName === previousRoom) messages.delete(messageId);
+    },
+  });
   const invitationSecret =
     options.invitationSecret ?? randomBytes(32).toString("hex");
   const invitationLimits = new SendingLimits();
@@ -159,12 +188,12 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return reply.code(404).send({ message: "Lobby not found" });
       const identity = await options.livekit.verifyParticipantToken(
         token,
-        `debate-${lobbyId}`,
+        await publicSessions.roomName(lobbyId),
       );
       if (!identity)
         return reply.code(401).send({ message: "Your room session expired." });
       const participants = await options.livekit.listParticipants(
-        `debate-${lobbyId}`,
+        await publicSessions.roomName(lobbyId),
       );
       if (!participants.some((p) => p.identity === identity))
         return reply
@@ -246,8 +275,10 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         category: topic.category,
         ...status,
         sideAvailability: [
-          status.sideAvailability[0] && state === "WAITING",
-          status.sideAvailability[1] && state === "WAITING",
+          status.sideAvailability[0] &&
+            (state === "WAITING" || state === "EMPTY"),
+          status.sideAvailability[1] &&
+            (state === "WAITING" || state === "EMPTY"),
         ] satisfies [boolean, boolean],
       };
     },
@@ -269,16 +300,42 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       ? options.privateLobbies.findById(id)
       : Promise.resolve(undefined);
   }
-  async function resolveTopic(id: string): Promise<ResolvedTopic | undefined> {
+  function lobbyPrompt(
+    lobby: PrivateLobbyRecord | PublicLobbyState | undefined,
+    topic: ResolvedTopic,
+  ): RoundPrompt {
+    if (lobby?.currentPrompt) return lobby.currentPrompt;
+    // Legacy private rooms inherit the original preset, never another public
+    // room's edited prompt, even when their topic IDs refer to the same preset.
+    const preset =
+      lobby && "creatorIdentity" in lobby
+        ? findTopic(lobby.topicId)
+        : undefined;
+    return {
+      title: preset?.title ?? topic.title,
+      sides: preset ? [preset.sides[0], preset.sides[1]] : topic.sides,
+      category: preset?.category ?? topic.category ?? "Miscellaneous",
+    };
+  }
+  async function resolveTopic(
+    id: string,
+    reopen = true,
+  ): Promise<ResolvedTopic | undefined> {
+    const refresh = reopen
+      ? refreshPublicTopic
+      : async (topic: ResolvedTopic) => topic;
     const starter = findTopic(id);
-    if (starter)
-      return refreshPublicTopic({
+    if (starter) {
+      const state = await options.publicLobbyState.find(id);
+      return refresh({
         id: starter.id,
         title: starter.title,
         sides: [starter.sides[0], starter.sides[1]],
         category: starter.category,
         tags: starter.tags,
+        ...state?.currentPrompt,
       });
+    }
     const record = await findLobby(id);
     if (
       record?.topicId !== id ||
@@ -288,19 +345,20 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       (record.expiresAt && record.expiresAt <= new Date())
     )
       return undefined;
-    return refreshPublicTopic({
+    return refresh({
       id,
       title: record.name,
       sides: [record.side0, record.side1],
       category: record.category ?? "Miscellaneous",
       tags: record.tags ?? [],
       record,
+      ...record.currentPrompt,
     });
   }
   async function refreshPublicTopic(
     topic: ResolvedTopic,
   ): Promise<ResolvedTopic> {
-    if (topic.record && topic.record.visibility !== "public") return topic;
+    if (!topic.record || topic.record.visibility !== "public") return topic;
     const lobby = topic.record
       ? await findLobby(topic.id)
       : await options.publicLobbyState.find(topic.id);
@@ -311,18 +369,38 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       lobby.state !== "ENDED"
     )
       return topic;
-    if ((await allocation.status(topic.id)).debaterCount !== 0) return topic;
+    if (
+      (
+        await options.livekit.listParticipants(
+          await publicSessions.roomName(topic.id),
+        )
+      ).length !== 0
+    )
+      return topic;
     const store = topic.record
       ? options.privateLobbies
       : options.publicLobbyState;
     // Preserve the last results until a new round starts.
-    if (!(await store.updateState(topic.id, "ENDED", "WAITING", null))) {
+    if (
+      !(await store.updateState(
+        topic.id,
+        "ENDED",
+        "WAITING",
+        null,
+        undefined,
+        undefined,
+        lobby.roundId ?? null,
+      ))
+    ) {
       const latest = topic.record ? await findLobby(topic.id) : undefined;
       return latest ? { ...topic, record: latest } : topic;
     }
     publishPublicChange();
     try {
-      await options.livekit.updateRoomMetadata(`debate-${topic.id}`, "WAITING");
+      await options.livekit.updateRoomMetadata(
+        await publicSessions.roomName(topic.id),
+        "WAITING",
+      );
     } catch (err) {
       app.log.error(
         { err, lobbyId: topic.id },
@@ -338,33 +416,14 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   }
   async function publicTopics(): Promise<ResolvedTopic[]> {
     const created = await options.privateLobbies.listPublic();
-    return Promise.all(
-      [
-        ...topics.map((topic) => ({
-          id: topic.id,
-          title: topic.title,
-          sides: [topic.sides[0], topic.sides[1]] as [string, string],
-          category: topic.category,
-          tags: topic.tags,
-        })),
-        ...created
-          .filter(
-            (record) =>
-              record.topicId === record.id &&
-              record.name &&
-              record.side0 &&
-              record.side1 &&
-              (!record.expiresAt || record.expiresAt > new Date()),
-          )
-          .map((record) => ({
-            id: record.id,
-            title: record.name!,
-            sides: [record.side0!, record.side1!] as [string, string],
-            category: record.category ?? "Miscellaneous",
-            tags: record.tags ?? [],
-            record,
-          })),
-      ].map(refreshPublicTopic),
+    const resolved = await Promise.all([
+      ...topics.map((topic) => resolveTopic(topic.id)),
+      ...created
+        .filter((record) => record.topicId === record.id)
+        .map((record) => resolveTopic(record.id)),
+    ]);
+    return resolved.filter(
+      (topic): topic is ResolvedTopic => topic !== undefined,
     );
   }
   const publicListeners = new Set<import("node:http").ServerResponse>();
@@ -420,8 +479,10 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             debaterCount: status.debaterCount,
             spectatorCount: status.spectatorCount,
             sideAvailability: [
-              state === "WAITING" && status.sideAvailability[0],
-              state === "WAITING" && status.sideAvailability[1],
+              (state === "WAITING" || state === "EMPTY") &&
+                status.sideAvailability[0],
+              (state === "WAITING" || state === "EMPTY") &&
+                status.sideAvailability[1],
             ] as [boolean, boolean],
           };
         }),
@@ -432,7 +493,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   async function publishDebateStarted(lobbyId: string) {
     try {
       await options.livekit.updateRoomMetadata(
-        `debate-${lobbyId}`,
+        await publicSessions.roomName(lobbyId),
         "DEBATE_IN_PROGRESS",
       );
       return true;
@@ -445,57 +506,93 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     }
   }
 
-  async function finishRound(lobbyId: string, publicLobby: boolean) {
-    const store = publicLobby
-      ? options.publicLobbyState
-      : options.privateLobbies;
-    const participants = await options.livekit.listParticipants(
-      `debate-${lobbyId}`,
-    );
-    const votingEndsAt = Date.now() + 30_000;
-    const updated = await store.updateState(
-      lobbyId,
-      "DEBATE_IN_PROGRESS",
-      "VOTING",
-      undefined,
-      {
-        roundId: randomUUID(),
-        endsAt: new Date(votingEndsAt).toISOString(),
-        eligible: participants
-          .filter((p) => p.role === "spectator")
-          .map((p) => p.identity),
-        votes: {},
-        debaterNames: Object.fromEntries(
-          participants
-            .filter((p) => p.role === "debater" && p.sideIndex !== null)
-            .map((p) => [String(p.sideIndex), p.displayName]),
-        ),
-        debaters: Object.fromEntries(
-          participants
-            .filter(
-              (participant) =>
-                participant.role === "debater" &&
-                participant.sideIndex !== null,
-            )
-            .map((participant) => [
-              String(participant.sideIndex),
-              participant.identity,
-            ]),
-        ),
-      },
-    );
-    if (!updated) return false;
-    scheduleDeadline(lobbyId, publicLobby, "VOTING", votingEndsAt);
-    publishPublicChange();
-    try {
-      await options.livekit.updateRoomMetadata(`debate-${lobbyId}`, "VOTING");
-    } catch (cause) {
-      app.log.error(
-        { err: cause, lobbyId },
-        "Could not broadcast voting phase",
+  async function finishRound(
+    lobbyId: string,
+    publicLobby: boolean,
+    expectedRoundId: string | null,
+  ) {
+    return publicSessions.run(lobbyId, async () => {
+      if (
+        publicLobby &&
+        findTopic(lobbyId) &&
+        !(
+          await options.livekit.listParticipants(
+            await publicSessions.roomName(lobbyId),
+          )
+        ).length
+      )
+        return false;
+      const store = publicLobby
+        ? options.publicLobbyState
+        : options.privateLobbies;
+      const participants = await options.livekit.listParticipants(
+        await publicSessions.roomName(lobbyId),
       );
-    }
-    return true;
+      const current = publicLobby
+        ? await options.publicLobbyState.find(lobbyId)
+        : await findLobby(lobbyId);
+      if (
+        !current ||
+        current.state !== "DEBATE_IN_PROGRESS" ||
+        (current.roundId ?? null) !== expectedRoundId
+      )
+        return false;
+      const topic = await resolveTopic(
+        "creatorIdentity" in current ? current.topicId : lobbyId,
+      );
+      if (!topic) return false;
+      const votingEndsAt = Date.now() + 30_000;
+      const updated = await store.updateState(
+        lobbyId,
+        "DEBATE_IN_PROGRESS",
+        "VOTING",
+        undefined,
+        {
+          roundId: current.roundId ?? randomUUID(),
+          prompt: lobbyPrompt(current, topic),
+          endsAt: new Date(votingEndsAt).toISOString(),
+          eligible: participants
+            .filter((p) => p.role === "spectator")
+            .map((p) => p.identity),
+          votes: {},
+          debaterNames: Object.fromEntries(
+            participants
+              .filter((p) => p.role === "debater" && p.sideIndex !== null)
+              .map((p) => [String(p.sideIndex), p.displayName]),
+          ),
+          debaters: Object.fromEntries(
+            participants
+              .filter(
+                (participant) =>
+                  participant.role === "debater" &&
+                  participant.sideIndex !== null,
+              )
+              .map((participant) => [
+                String(participant.sideIndex),
+                participant.identity,
+              ]),
+          ),
+        },
+        undefined,
+        expectedRoundId,
+        null,
+      );
+      if (!updated) return false;
+      scheduleDeadline(lobbyId, publicLobby, "VOTING", votingEndsAt);
+      publishPublicChange();
+      try {
+        await options.livekit.updateRoomMetadata(
+          await publicSessions.roomName(lobbyId),
+          "VOTING",
+        );
+      } catch (cause) {
+        app.log.error(
+          { err: cause, lobbyId },
+          "Could not broadcast voting phase",
+        );
+      }
+      return true;
+    });
   }
 
   async function finalizeVoting(
@@ -503,35 +600,92 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     publicLobby: boolean,
     voting: NonNullable<PrivateLobbyRecord["voting"]>,
   ) {
-    const [side0Votes, side1Votes] = votingSummary(voting).voteCounts;
-    const winningSide =
-      side0Votes === side1Votes ? null : side0Votes > side1Votes ? 0 : 1;
-    await options.debateResults.recordResults(
-      voting.roundId ?? lobbyId,
-      Object.entries(voting.debaters ?? {}).flatMap(([side, accountId]) =>
-        accountId && (side === "0" || side === "1")
-          ? [{ accountId, sideIndex: side === "0" ? 0 : 1 }]
-          : [],
-      ),
-      winningSide,
-    );
-    const store = publicLobby
-      ? options.publicLobbyState
-      : options.privateLobbies;
-    if (!(await store.updateState(lobbyId, "VOTING", "ENDED"))) return false;
-    publishPublicChange();
-    try {
-      await options.livekit.updateRoomMetadata(`debate-${lobbyId}`, "ENDED");
-    } catch (cause) {
-      app.log.error(
-        { err: cause, lobbyId },
-        "Could not broadcast the completed debate",
-      );
-    }
-    return true;
+    return publicSessions.run(lobbyId, async () => {
+      if (
+        publicLobby &&
+        findTopic(lobbyId) &&
+        !(
+          await options.livekit.listParticipants(
+            await publicSessions.roomName(lobbyId),
+          )
+        ).length
+      )
+        return false;
+      const store = publicLobby
+        ? options.publicLobbyState
+        : options.privateLobbies;
+      const current = publicLobby
+        ? await options.publicLobbyState.find(lobbyId)
+        : await findLobby(lobbyId);
+      if (
+        !current ||
+        current.state !== "VOTING" ||
+        current.voting?.roundId !== voting.roundId ||
+        Date.now() < Date.parse(voting.endsAt)
+      )
+        return false;
+      const resolved = voting.prompt
+        ? undefined
+        : await resolveTopic(
+            "creatorIdentity" in current ? current.topicId : lobbyId,
+          );
+      const topic =
+        voting.prompt ?? (resolved && lobbyPrompt(current, resolved));
+      if (!topic) return false;
+      const { voteCounts, results } = votingSummary(voting);
+      if (!results) return false;
+      // Summary and account statistics commit together. If the phase update fails,
+      // the timer can safely retry this idempotent write after a restart.
+      await options.debateResults.completeRound({
+        lobbyId,
+        roundId: voting.roundId ?? lobbyId,
+        prompt: topic.title,
+        sides: topic.sides,
+        completedAt: new Date(voting.endsAt).toISOString(),
+        debaters: [
+          {
+            identity: voting.debaters?.["0"] ?? null,
+            name: results.debaters[0].name,
+            votes: voteCounts[0],
+          },
+          {
+            identity: voting.debaters?.["1"] ?? null,
+            name: results.debaters[1].name,
+            votes: voteCounts[1],
+          },
+        ],
+        winningSide: results.winningSide,
+      });
+      if (
+        !(await store.updateState(
+          lobbyId,
+          "VOTING",
+          "ENDED",
+          undefined,
+          undefined,
+          undefined,
+          current.roundId ?? null,
+        ))
+      )
+        return false;
+      publishPublicChange();
+      try {
+        await options.livekit.updateRoomMetadata(
+          await publicSessions.roomName(lobbyId),
+          "ENDED",
+        );
+      } catch (cause) {
+        app.log.error(
+          { err: cause, lobbyId },
+          "Could not broadcast the completed debate",
+        );
+      }
+      return true;
+    });
   }
   const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingDeadlines = new Set<Promise<void>>();
+  const deadlineVersions = new Map<string, number>();
   let closing = false;
 
   function scheduleDeadline(
@@ -541,10 +695,20 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     deadline: number,
   ) {
     const key = `${publicLobby}:${lobbyId}`;
+    const version = deadlineVersions.get(key) ?? 0;
+    function reschedule(next: number) {
+      if (version === (deadlineVersions.get(key) ?? 0))
+        scheduleDeadline(lobbyId, publicLobby, phase, next);
+    }
     clearTimeout(deadlines.get(key));
     if (closing) return;
     const timer = setTimeout(
       () => {
+        if (
+          deadlines.get(key) !== timer ||
+          version !== (deadlineVersions.get(key) ?? 0)
+        )
+          return;
         deadlines.delete(key);
         const task = (async () => {
           const lobby = publicLobby
@@ -557,11 +721,17 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
               : lobby.roundEndsAt?.getTime();
           if (savedDeadline == null) return;
           if (savedDeadline > Date.now()) {
-            scheduleDeadline(lobbyId, publicLobby, phase, savedDeadline);
+            reschedule(savedDeadline);
           } else if (phase === "DEBATE_IN_PROGRESS") {
-            await finishRound(lobbyId, publicLobby);
+            if (
+              !(await finishRound(lobbyId, publicLobby, lobby.roundId ?? null))
+            ) {
+              reschedule(Date.now() + 5000);
+            }
           } else if (lobby.voting) {
-            await finalizeVoting(lobbyId, publicLobby, lobby.voting);
+            if (!(await finalizeVoting(lobbyId, publicLobby, lobby.voting))) {
+              reschedule(Date.now() + 5000);
+            }
           }
         })()
           .catch((err: unknown) => {
@@ -569,7 +739,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
               { err, lobbyId },
               "Could not process lobby deadline; retrying",
             );
-            scheduleDeadline(lobbyId, publicLobby, phase, Date.now() + 5000);
+            reschedule(Date.now() + 5000);
           })
           .finally(() => {
             pendingDeadlines.delete(task);
@@ -623,6 +793,33 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     await Promise.all(pendingDeadlines);
   });
 
+  let emptyCheck: Promise<void> | undefined;
+  let emptyInterval: ReturnType<typeof setInterval> | undefined;
+  function checkEmptyRooms() {
+    if (!emptyCheck) {
+      emptyCheck = publicSessions
+        .reconcile()
+        .catch((err: unknown) => {
+          app.log.error({ err }, "Could not reconcile empty built-in rooms");
+        })
+        .finally(() => {
+          emptyCheck = undefined;
+        });
+    }
+    return emptyCheck;
+  }
+  app.addHook("onReady", async () => {
+    await checkEmptyRooms();
+    emptyInterval = setInterval(() => {
+      void checkEmptyRooms();
+    }, 1000);
+    emptyInterval.unref();
+  });
+  app.addHook("onClose", async () => {
+    clearInterval(emptyInterval);
+    await emptyCheck;
+  });
+
   app.post(
     topicContracts.submitVote.path,
     {
@@ -635,43 +832,321 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
-      if (!topic) return reply.code(404).send({ message: "Topic not found" });
-      const { lobbyId, token, choice } = request.body;
-      const identity = await options.livekit.verifyParticipantToken(
-        token,
-        `debate-${lobbyId}`,
-      );
-      if (!identity)
-        return reply
-          .code(401)
-          .send({ message: "Your room session expired. Rejoin the lobby." });
-      const publicLobby = !topic.record && lobbyId === topic.id;
-      const store = publicLobby
-        ? options.publicLobbyState
-        : options.privateLobbies;
-      const lobby = publicLobby
-        ? await options.publicLobbyState.find(lobbyId)
-        : await findLobby(lobbyId);
-      if (
-        !lobby ||
-        ("topicId" in lobby && !publicLobby && lobby.topicId !== topic.id) ||
-        ("expiresAt" in lobby &&
-          lobby.expiresAt &&
-          lobby.expiresAt <= new Date())
-      )
-        return reply.code(404).send({ message: "Lobby not found" });
-      if (!(await store.submitVote(lobbyId, identity, choice)))
-        return reply.code(409).send({
-          message:
-            "Voting is closed or you are not eligible to vote this round.",
-        });
-      const current = publicLobby
-        ? await options.publicLobbyState.find(lobbyId)
-        : await findLobby(lobbyId);
-      return votingSummary(current?.voting, identity);
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId);
+        if (!topic) return reply.code(404).send({ message: "Topic not found" });
+        const { lobbyId, token, roundId, choice } = request.body;
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
+          await publicSessions.roomName(lobbyId),
+        );
+        if (!identity)
+          return reply
+            .code(401)
+            .send({ message: "Your room session expired. Rejoin the lobby." });
+        const publicLobby = !topic.record && lobbyId === topic.id;
+        const store = publicLobby
+          ? options.publicLobbyState
+          : options.privateLobbies;
+        const lobby = publicLobby
+          ? await options.publicLobbyState.find(lobbyId)
+          : await findLobby(lobbyId);
+        if (
+          !lobby ||
+          ("topicId" in lobby && !publicLobby && lobby.topicId !== topic.id) ||
+          ("expiresAt" in lobby &&
+            lobby.expiresAt &&
+            lobby.expiresAt <= new Date())
+        )
+          return reply.code(404).send({ message: "Lobby not found" });
+        if (!(await store.submitVote(lobbyId, identity, roundId, choice)))
+          return reply.code(409).send({
+            message:
+              "Voting is closed or you are not eligible to vote this round.",
+          });
+        const current = publicLobby
+          ? await options.publicLobbyState.find(lobbyId)
+          : await findLobby(lobbyId);
+        return votingSummary(current?.voting, identity);
+      }),
+  );
+
+  function readinessContext(
+    lobby: { state: string; roundId?: string | null; currentPrompt?: unknown },
+    room: string,
+  ) {
+    return JSON.stringify([
+      room,
+      lobby.state,
+      lobby.roundId ?? null,
+      lobby.currentPrompt,
+    ]);
+  }
+
+  app.post(
+    topicContracts.setReadiness.path,
+    {
+      schema: {
+        params: topicContracts.setReadiness.params,
+        body: topicContracts.setReadiness.body,
+        response: {
+          200: topicContracts.setReadiness.response,
+          ...topicContracts.setReadiness.errors,
+        },
+      },
     },
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId, false);
+        const { lobbyId, token, roundId, version, ready } = request.body;
+        if (!topic) return reply.code(404).send({ message: "Topic not found" });
+        const room = await publicSessions.roomName(lobbyId);
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
+          room,
+        );
+        if (!identity)
+          return reply
+            .code(401)
+            .send({ message: "Your room session expired. Rejoin the lobby." });
+        const lobby =
+          !topic.record && lobbyId === topic.id
+            ? await options.publicLobbyState.find(lobbyId)
+            : await findLobby(lobbyId);
+        if (
+          !lobby ||
+          ("creatorIdentity" in lobby &&
+            (lobby.topicId !== topic.id ||
+              (topic.record && lobbyId !== topic.id) ||
+              (lobby.expiresAt && lobby.expiresAt <= new Date())))
+        )
+          return reply.code(404).send({ message: "Lobby not found" });
+        if (lobby.state !== "WAITING" || (lobby.roundId ?? null) !== roundId)
+          return reply.code(409).send({
+            message: "Readiness can only change for the current waiting round.",
+          });
+        try {
+          const participants = await options.livekit.listParticipants(room);
+          const participant = participants.find((p) => p.identity === identity);
+          if (participant?.role !== "debater" || participant.sideIndex === null)
+            return reply.code(403).send({
+              message:
+                "Only a connected debater can change their own readiness.",
+            });
+          readiness.snapshot(
+            lobbyId,
+            readinessContext(lobby, room),
+            roundId,
+            participants,
+          );
+          const status = readiness.set(lobbyId, version, identity, ready);
+          if (!status)
+            return reply.code(409).send({
+              message:
+                "The topic or debaters changed. Check the lobby and confirm readiness again.",
+            });
+          await options.livekit.broadcastData(
+            room,
+            new TextEncoder().encode("{}"),
+            "impromptu.readiness",
+          );
+          return status;
+        } catch (err) {
+          app.log.error({ err, lobbyId }, "Could not share debater readiness");
+          return reply.code(503).send({
+            message:
+              "Readiness could not be shared. Retry to confirm your status.",
+          });
+        }
+      }),
+  );
+
+  app.post(
+    topicContracts.changePrompt.path,
+    {
+      schema: {
+        params: topicContracts.changePrompt.params,
+        body: topicContracts.changePrompt.body,
+        response: {
+          200: topicContracts.changePrompt.response,
+          ...topicContracts.changePrompt.errors,
+        },
+      },
+    },
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId, false);
+        if (!topic) return reply.code(404).send({ message: "Topic not found" });
+        const { lobbyId, token, roundId, prompt } = request.body;
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
+          await publicSessions.roomName(lobbyId),
+        );
+        if (!identity)
+          return reply
+            .code(401)
+            .send({ message: "Your room session expired. Rejoin the lobby." });
+        const publicLobby = !topic.record && lobbyId === topic.id;
+        const lobby = publicLobby
+          ? await options.publicLobbyState.find(lobbyId)
+          : await findLobby(lobbyId);
+        if (
+          !lobby ||
+          ("creatorIdentity" in lobby &&
+            (lobby.topicId !== topic.id ||
+              (topic.record && lobbyId !== topic.id) ||
+              (lobby.expiresAt && lobby.expiresAt <= new Date())))
+        )
+          return reply.code(404).send({ message: "Lobby not found" });
+        const host =
+          "creatorIdentity" in lobby
+            ? lobby.creatorIdentity
+            : lobby.hostIdentity;
+        if (identity !== host)
+          return reply
+            .code(403)
+            .send({ message: "Only the lobby host can change the prompt." });
+        const store = publicLobby
+          ? options.publicLobbyState
+          : options.privateLobbies;
+        if (!(await store.updatePrompt(lobbyId, roundId, identity, prompt))) {
+          return reply.code(409).send({
+            message:
+              "Prompts can only change while waiting for this round. Refresh the lobby and try again.",
+          });
+        }
+        if (JSON.stringify(lobby.currentPrompt) !== JSON.stringify(prompt))
+          readiness.clear(lobbyId);
+        if (
+          publicLobby ||
+          ("visibility" in lobby && lobby.visibility === "public")
+        )
+          publishPublicChange();
+        try {
+          await options.livekit.updateRoomMetadata(
+            await publicSessions.roomName(lobbyId),
+            "WAITING",
+          );
+        } catch (err) {
+          app.log.error({ err, lobbyId }, "Could not broadcast the new prompt");
+          return reply.code(503).send({
+            message:
+              "The prompt was saved, but its update could not be shared. Retry saving the prompt.",
+          });
+        }
+        return prompt;
+      }),
+  );
+
+  app.post(
+    topicContracts.prepareNextRound.path,
+    {
+      schema: {
+        params: topicContracts.prepareNextRound.params,
+        body: topicContracts.prepareNextRound.body,
+        response: {
+          200: topicContracts.prepareNextRound.response,
+          ...topicContracts.prepareNextRound.errors,
+        },
+      },
+    },
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        // Preparation must not trigger the public lobby's empty-room reopening path.
+        const topic = await resolveTopic(request.params.topicId, false);
+        if (!topic) return reply.code(404).send({ message: "Topic not found" });
+        const { lobbyId, token, roundId } = request.body;
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
+          await publicSessions.roomName(lobbyId),
+        );
+        if (!identity)
+          return reply
+            .code(401)
+            .send({ message: "Your room session expired. Rejoin the lobby." });
+        const publicLobby = !topic.record && lobbyId === topic.id;
+        const read = () =>
+          publicLobby
+            ? options.publicLobbyState.find(lobbyId)
+            : findLobby(lobbyId);
+        const lobby = await read();
+        if (
+          !lobby ||
+          ("creatorIdentity" in lobby &&
+            (lobby.topicId !== topic.id ||
+              (topic.record && lobbyId !== topic.id) ||
+              (lobby.expiresAt && lobby.expiresAt <= new Date())))
+        )
+          return reply.code(404).send({ message: "Lobby not found" });
+        const host =
+          "creatorIdentity" in lobby
+            ? lobby.creatorIdentity
+            : lobby.hostIdentity;
+        if (identity !== host)
+          return reply.code(403).send({
+            message: "Only the lobby host can prepare the next round.",
+          });
+        if (
+          lobby.roundId !== roundId ||
+          (lobby.state !== "ENDED" && lobby.state !== "WAITING")
+        )
+          return reply.code(409).send({
+            message:
+              "This round is not ready for preparation. Refresh the lobby and try again.",
+          });
+        const history = await options.debateResults.roundsFor(lobbyId);
+        if (!history.some((round) => round.roundId === roundId))
+          return reply.code(409).send({
+            message:
+              "Results must be finalized before preparing the next round.",
+          });
+        const store = publicLobby
+          ? options.publicLobbyState
+          : options.privateLobbies;
+        if (lobby.state === "ENDED") {
+          const updated = await store.updateState(
+            lobbyId,
+            "ENDED",
+            "WAITING",
+            null,
+            null,
+            undefined,
+            roundId,
+            null,
+          );
+          if (!updated) {
+            const latest = await read();
+            if (latest?.state !== "WAITING" || latest.roundId !== roundId)
+              return reply.code(409).send({
+                message: "The lobby changed. Refresh it and try again.",
+              });
+          }
+          readiness.clear(lobbyId);
+          publishPublicChange();
+        }
+        const prepared = await read();
+        if (prepared?.state !== "WAITING" || prepared.roundId !== roundId)
+          return reply
+            .code(409)
+            .send({ message: "The lobby changed. Refresh it and try again." });
+        try {
+          await options.livekit.updateRoomMetadata(
+            await publicSessions.roomName(lobbyId),
+            "WAITING",
+          );
+        } catch (err) {
+          app.log.error(
+            { err, lobbyId },
+            "Could not broadcast next-round preparation",
+          );
+          return reply.code(503).send({
+            message:
+              "The lobby is waiting, but its status could not be shared with everyone. Retry preparation.",
+          });
+        }
+        return { state: "WAITING" as const, roundId };
+      }),
   );
 
   app.post(
@@ -692,7 +1167,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       const { lobbyId, token } = request.body;
       const identity = await options.livekit.verifyParticipantToken(
         token,
-        `debate-${lobbyId}`,
+        await publicSessions.roomName(lobbyId),
       );
       if (!identity)
         return reply
@@ -715,11 +1190,15 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return reply
           .code(403)
           .send({ message: "Only the lobby creator can end the round." });
-      if (lobby.roundEndsAt || lobby.state !== "DEBATE_IN_PROGRESS")
+      if (
+        (lobby.roundId ?? null) !== request.body.roundId ||
+        lobby.roundEndsAt ||
+        lobby.state !== "DEBATE_IN_PROGRESS"
+      )
         return reply
           .code(409)
           .send({ message: "This round cannot be ended manually." });
-      if (!(await finishRound(lobbyId, publicLobby)))
+      if (!(await finishRound(lobbyId, publicLobby, request.body.roundId)))
         return reply
           .code(409)
           .send({ message: "This round has already ended." });
@@ -743,162 +1222,213 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
-      if (!topic) {
-        return reply.code(404).send({ message: "Topic not found" });
-      }
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId, false);
+        if (!topic) {
+          return reply.code(404).send({ message: "Topic not found" });
+        }
 
-      const { lobbyId, token } = request.body;
-      const identity = await options.livekit.verifyParticipantToken(
-        token,
-        `debate-${lobbyId}`,
-      );
-      if (!identity) {
-        return reply.code(401).send({
-          message: "Your room session expired. Rejoin the lobby.",
-        });
-      }
+        const { lobbyId, token } = request.body;
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
+          await publicSessions.roomName(lobbyId),
+        );
+        if (!identity) {
+          return reply.code(401).send({
+            message: "Your room session expired. Rejoin the lobby.",
+          });
+        }
 
-      const isPublicLobby = !topic.record && lobbyId === topic.id;
-      let hostIdentity: string | null;
-      let state: JoinResult["state"];
-      if (isPublicLobby) {
-        const lobby = await options.publicLobbyState.find(topic.id);
-        if (!lobby) {
+        const isPublicLobby = !topic.record && lobbyId === topic.id;
+        let hostIdentity: string | null;
+        let state: JoinResult["state"];
+        let currentRoundId: string | null;
+        if (isPublicLobby) {
+          const lobby = await options.publicLobbyState.find(topic.id);
+          if (!lobby) {
+            return reply.code(403).send({
+              message: "Only the public lobby host can start the debate.",
+            });
+          }
+          hostIdentity = lobby.hostIdentity;
+          state = lobby.state;
+          currentRoundId = lobby.roundId ?? null;
+        } else {
+          const lobby = await findLobby(lobbyId);
+          if (
+            !lobby ||
+            lobby.topicId !== topic.id ||
+            (lobby.expiresAt && lobby.expiresAt <= new Date())
+          ) {
+            return reply.code(404).send({ message: "Lobby not found" });
+          }
+          hostIdentity = lobby.creatorIdentity;
+          state = lobby.state;
+          currentRoundId = lobby.roundId ?? null;
+        }
+
+        if (identity !== hostIdentity) {
           return reply.code(403).send({
-            message: "Only the public lobby host can start the debate.",
+            message: isPublicLobby
+              ? "Only the public lobby host can start the debate."
+              : "Only the private lobby creator can start the debate.",
           });
         }
-        hostIdentity = lobby.hostIdentity;
-        state = lobby.state;
-      } else {
-        const lobby = await findLobby(lobbyId);
+
+        const previousRoundId =
+          (await options.debateResults.roundsFor(lobbyId)).at(-1)?.roundId ??
+          null;
         if (
-          !lobby ||
-          lobby.topicId !== topic.id ||
-          (lobby.expiresAt && lobby.expiresAt <= new Date())
+          request.body.roundId !==
+          (state === "DEBATE_IN_PROGRESS" ? previousRoundId : currentRoundId)
         ) {
-          return reply.code(404).send({ message: "Lobby not found" });
-        }
-        hostIdentity = lobby.creatorIdentity;
-        state = lobby.state;
-      }
-
-      if (identity !== hostIdentity) {
-        return reply.code(403).send({
-          message: isPublicLobby
-            ? "Only the public lobby host can start the debate."
-            : "Only the private lobby creator can start the debate.",
-        });
-      }
-
-      if (state === "DEBATE_IN_PROGRESS") {
-        if (!(await publishDebateStarted(lobbyId))) {
-          return reply.code(503).send({
+          return reply.code(409).send({
             message:
-              "The debate started, but its status could not be shared with everyone. Please retry.",
+              "This start request targets a previous round. Refresh the lobby and try again.",
           });
         }
-        return { state };
-      }
-      if (state !== "WAITING") {
-        return reply.code(409).send({
-          message: "This lobby can no longer be started.",
-        });
-      }
-
-      const participants = await options.livekit.listParticipants(
-        `debate-${lobbyId}`,
-      );
-      const debaterSides = new Set(
-        participants
-          .filter(
-            (participant) =>
-              participant.role === "debater" && participant.sideIndex !== null,
-          )
-          .map((participant) => participant.sideIndex),
-      );
-      if (
-        !participants.some(
-          (participant) => participant.identity === identity,
-        ) ||
-        debaterSides.size !== 2 ||
-        !debaterSides.has(0) ||
-        !debaterSides.has(1)
-      ) {
-        return reply.code(409).send({
-          message: "Both debater positions must be in the lobby to start.",
-        });
-      }
-
-      const startedAt = new Date();
-      const roundEndsAt = request.body.durationSeconds
-        ? new Date(startedAt.getTime() + request.body.durationSeconds * 1000)
-        : null;
-      const turns = {
-        startedAt: startedAt.toISOString(),
-        turnSeconds: request.body.turnSeconds ?? DEFAULT_TURN_SECONDS,
-      };
-      const updated = isPublicLobby
-        ? await options.publicLobbyState.updateState(
-            topic.id,
-            "WAITING",
-            "DEBATE_IN_PROGRESS",
-            roundEndsAt,
-            null,
-            turns,
-          )
-        : await options.privateLobbies.updateState(
-            lobbyId,
-            "WAITING",
-            "DEBATE_IN_PROGRESS",
-            roundEndsAt,
-            null,
-            turns,
-          );
-      if (!updated) {
-        const latestState = isPublicLobby
-          ? (await options.publicLobbyState.find(topic.id))?.state
-          : (await findLobby(lobbyId))?.state;
-        if (latestState === "DEBATE_IN_PROGRESS") {
+        if (state === "DEBATE_IN_PROGRESS") {
           if (!(await publishDebateStarted(lobbyId))) {
             return reply.code(503).send({
               message:
                 "The debate started, but its status could not be shared with everyone. Please retry.",
             });
           }
-          return { state: latestState };
+          return { state };
         }
-        return reply.code(409).send({
-          message: "This lobby can no longer be started.",
-        });
-      }
+        if (state !== "WAITING") {
+          return reply.code(409).send({
+            message: "This lobby can no longer be started.",
+          });
+        }
 
-      if (roundEndsAt)
-        scheduleDeadline(
-          lobbyId,
-          isPublicLobby,
-          "DEBATE_IN_PROGRESS",
-          roundEndsAt.getTime(),
+        const participants = await options.livekit.listParticipants(
+          await publicSessions.roomName(lobbyId),
         );
+        const debaterSides = new Set(
+          participants
+            .filter(
+              (participant) =>
+                participant.role === "debater" &&
+                participant.sideIndex !== null,
+            )
+            .map((participant) => participant.sideIndex),
+        );
+        if (
+          !participants.some(
+            (participant) => participant.identity === identity,
+          ) ||
+          debaterSides.size !== 2 ||
+          !debaterSides.has(0) ||
+          !debaterSides.has(1) ||
+          !participants.some((participant) => participant.role === "spectator")
+        ) {
+          return reply.code(409).send({
+            message:
+              "Both debater positions and at least one spectator must be in the lobby to start.",
+          });
+        }
 
-      if (!(await publishDebateStarted(lobbyId))) {
-        return reply.code(503).send({
-          message:
-            "The debate started, but its status could not be shared with everyone. Please retry.",
-        });
-      }
+        const waitingLobby = isPublicLobby
+          ? await options.publicLobbyState.find(lobbyId)
+          : await findLobby(lobbyId);
+        const ready = readiness.snapshot(
+          lobbyId,
+          readinessContext(
+            waitingLobby!,
+            await publicSessions.roomName(lobbyId),
+          ),
+          currentRoundId,
+          participants,
+        );
+        if (
+          ready.debaters.length !== 2 ||
+          !ready.debaters.every((p) => p.ready)
+        )
+          return reply.code(409).send({
+            message: "Both debaters must be ready before starting the round.",
+          });
 
-      if (!isPublicLobby) {
-        const startedLobby = await findLobby(lobbyId);
-        if (startedLobby?.visibility === "public") publishPublicChange();
-      } else {
-        publishPublicChange();
-      }
+        const startedAt = new Date();
+        const turns = {
+          startedAt: startedAt.toISOString(),
+          turnSeconds: request.body.turnSeconds ?? DEFAULT_TURN_SECONDS,
+        };
+        const roundEndsAt = request.body.durationSeconds
+          ? new Date(startedAt.getTime() + request.body.durationSeconds * 1000)
+          : null;
+        const updated = isPublicLobby
+          ? await options.publicLobbyState.updateState(
+              topic.id,
+              "WAITING",
+              "DEBATE_IN_PROGRESS",
+              roundEndsAt,
+              null,
+              randomUUID(),
+              currentRoundId,
+              turns,
+            )
+          : await options.privateLobbies.updateState(
+              lobbyId,
+              "WAITING",
+              "DEBATE_IN_PROGRESS",
+              roundEndsAt,
+              null,
+              randomUUID(),
+              currentRoundId,
+              turns,
+            );
+        if (!updated) {
+          const latest = isPublicLobby
+            ? await options.publicLobbyState.find(topic.id)
+            : await findLobby(lobbyId);
+          const latestState = latest?.state;
+          const latestPreviousId =
+            (await options.debateResults.roundsFor(lobbyId)).at(-1)?.roundId ??
+            null;
+          if (
+            latestState === "DEBATE_IN_PROGRESS" &&
+            latestPreviousId === request.body.roundId
+          ) {
+            if (!(await publishDebateStarted(lobbyId))) {
+              return reply.code(503).send({
+                message:
+                  "The debate started, but its status could not be shared with everyone. Please retry.",
+              });
+            }
+            return { state: latestState };
+          }
+          return reply.code(409).send({
+            message: "This lobby can no longer be started.",
+          });
+        }
 
-      return { state: "DEBATE_IN_PROGRESS" as const };
-    },
+        readiness.clear(lobbyId);
+        if (roundEndsAt)
+          scheduleDeadline(
+            lobbyId,
+            isPublicLobby,
+            "DEBATE_IN_PROGRESS",
+            roundEndsAt.getTime(),
+          );
+
+        if (!(await publishDebateStarted(lobbyId))) {
+          return reply.code(503).send({
+            message:
+              "The debate started, but its status could not be shared with everyone. Please retry.",
+          });
+        }
+
+        if (!isPublicLobby) {
+          const startedLobby = await findLobby(lobbyId);
+          if (startedLobby?.visibility === "public") publishPublicChange();
+        } else {
+          publishPublicChange();
+        }
+
+        return { state: "DEBATE_IN_PROGRESS" as const };
+      }),
   );
 
   app.get(
@@ -917,7 +1447,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             topic.record?.state ??
             (await options.publicLobbyState.find(topic.id))?.state ??
             "WAITING";
-          const canDebate = state === "WAITING";
+          const canDebate = state === "WAITING" || state === "EMPTY";
           return {
             id: topic.id,
             title: topic.title,
@@ -960,10 +1490,11 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return reply.code(404).send({ message: "Private lobby not found" });
       }
 
-      const topic = await resolveTopic(lobby.topicId);
+      let topic = await resolveTopic(lobby.topicId);
       if (!topic) {
         return reply.code(404).send({ message: "Topic not found" });
       }
+      topic = { ...topic, ...lobbyPrompt(lobby, topic) };
 
       const { debaterCount, participants, sideAvailability, spectatorCount } =
         await allocation.status(lobby.id);
@@ -972,9 +1503,9 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         id: topic.id,
         lobbyId: lobby.id,
         state: lobby.state,
-        title: lobby.name ?? topic.title,
+        title: topic.title,
         sides: [topic.sides[0], topic.sides[1]] satisfies [string, string],
-        category: lobby.category ?? "Miscellaneous",
+        category: topic.category ?? "Miscellaneous",
         sideAvailability: [
           canDebate && sideAvailability[0],
           canDebate && sideAvailability[1],
@@ -1012,10 +1543,11 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return reply.code(404).send({ message: "Private lobby not found" });
       }
 
-      const topic = await resolveTopic(lobby.topicId);
+      let topic = await resolveTopic(lobby.topicId);
       if (!topic) {
         return reply.code(404).send({ message: "Topic not found" });
       }
+      topic = { ...topic, ...lobbyPrompt(lobby, topic) };
 
       if (lobby.state !== "WAITING" && request.body.intent === "debater") {
         return reply.code(409).send({
@@ -1177,147 +1709,162 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
-      if (!topic) {
-        return reply.code(404).send({ message: "Topic not found" });
-      }
-
-      let lobbyId: string = topic.id;
-      let state: JoinResult["state"] = "WAITING";
-      let hostIdentity: string | null = null;
-      let lobbyName: string | undefined;
-      let joinedVisibility: "public" | "private" | undefined;
-      if (
-        topic.record ||
-        (request.body.lobbyId !== undefined &&
-          request.body.lobbyId !== topic.id)
-      ) {
-        const privateLobby =
-          topic.record ?? (await findLobby(request.body.lobbyId!));
-        if (
-          privateLobby?.topicId !== topic.id ||
-          (topic.record &&
-            request.body.lobbyId !== undefined &&
-            request.body.lobbyId !== topic.id) ||
-          (privateLobby.expiresAt && privateLobby.expiresAt <= new Date())
-        ) {
-          return reply.code(404).send({ message: "Lobby not found" });
-        }
-        if (
-          privateLobby.visibility !== "public" &&
-          !request.body.previousToken &&
-          !validInvitation(privateLobby.id, request.body.invitation)
-        ) {
-          return reply.code(403).send({
-            message: "Join this private lobby with its code.",
-          });
-        }
-        lobbyId = privateLobby.id;
-        state = privateLobby.state;
-        hostIdentity = privateLobby.creatorIdentity;
-        lobbyName = privateLobby.name;
-        joinedVisibility = privateLobby.visibility ?? "private";
-      } else {
-        state =
-          (await options.publicLobbyState.find(topic.id))?.state ?? "WAITING";
-      }
-
-      const participant = await newParticipant(request);
-      let participantIdentity = participant.identity;
-      if (request.body.previousToken) {
-        const verifiedIdentity = await options.livekit.verifyParticipantToken(
-          request.body.previousToken,
-          `debate-${lobbyId}`,
-        );
-        if (!verifiedIdentity) {
-          return reply.code(401).send({
-            message:
-              "Your room session expired. Rejoin the lobby to change roles.",
-          });
-        }
-        participantIdentity = verifiedIdentity;
-      }
-      // Only the account's own identity carries its avatar; a guest identity
-      // kept from before signing in stays a guest for this lobby.
-      const avatar =
-        participantIdentity === participant.accountId
-          ? participant.avatar
-          : null;
-      if (
-        state !== "WAITING" &&
-        (request.body.previousToken || request.body.intent === "debater")
-      ) {
-        return reply.code(409).send({
-          code: "ROUND_ALREADY_STARTED",
-          message: "Positions cannot change after the debate starts.",
-        });
-      }
-      const displayName =
-        request.body.intent === "debater"
-          ? request.body.displayName
-          : "Spectator";
-      const allocationResult = await allocation.join(
-        lobbyId,
-        participantIdentity,
-        request.body.intent,
-        displayName,
-        request.body.intent === "debater" ? request.body.sideIndex : null,
-        request.body.previousToken ? participantIdentity : undefined,
-        state !== "VOTING",
-        avatar,
-      );
-      if ("unavailable" in allocationResult) {
-        if (request.body.intent === "spectator") {
-          throw new Error("Spectator token allocation unexpectedly failed");
-        }
-        return reply.code(409).send({
-          code: "SIDE_UNAVAILABLE",
-          message: unavailableMessages[allocationResult.unavailable],
-          sideIndex: request.body.sideIndex,
-          topicTitle: topic.title,
-        });
-      }
-
-      if (!topic.record && lobbyId === topic.id) {
-        try {
-          const publicLobby = await options.publicLobbyState.claimHost(
-            topic.id,
-            participantIdentity,
+    async (request, reply) =>
+      publicSessions.run(
+        request.body.lobbyId ?? request.params.topicId,
+        async () => {
+          await publicSessions.beforeJoin(
+            request.body.lobbyId ?? request.params.topicId,
           );
-          state = publicLobby.state;
-          hostIdentity = publicLobby.hostIdentity;
-        } catch (cause) {
-          await allocation.leave(lobbyId, participantIdentity);
-          throw cause;
-        }
-      }
-      if (
-        (!topic.record && lobbyId === topic.id) ||
-        joinedVisibility === "public"
-      )
-        publishPublicChange();
+          let topic = await resolveTopic(request.params.topicId);
+          if (!topic) {
+            return reply.code(404).send({ message: "Topic not found" });
+          }
 
-      return {
-        voteEligible: request.body.intent === "spectator" && state !== "VOTING",
-        lobbyId,
-        lobbyName,
-        visibility: joinedVisibility ?? "public",
-        state,
-        topicId: topic.id,
-        topicTitle: topic.title,
-        sides: [topic.sides[0], topic.sides[1]] satisfies [string, string],
-        participantIdentity,
-        displayName,
-        role: request.body.intent,
-        sideIndex: allocationResult.sideIndex,
-        isCreator: participantIdentity === hostIdentity,
-        hostIdentity,
-        avatar,
-        livekitUrl: options.livekitPublicUrl,
-        token: allocationResult.token,
-      };
-    },
+          let lobbyId: string = topic.id;
+          let state: JoinResult["state"] = "WAITING";
+          let hostIdentity: string | null = null;
+          let lobbyName: string | undefined;
+          let joinedVisibility: "public" | "private" | undefined;
+          let sessionId: string | undefined;
+          if (
+            topic.record ||
+            (request.body.lobbyId !== undefined &&
+              request.body.lobbyId !== topic.id)
+          ) {
+            const privateLobby =
+              topic.record ?? (await findLobby(request.body.lobbyId!));
+            if (
+              privateLobby?.topicId !== topic.id ||
+              (topic.record &&
+                request.body.lobbyId !== undefined &&
+                request.body.lobbyId !== topic.id) ||
+              (privateLobby.expiresAt && privateLobby.expiresAt <= new Date())
+            ) {
+              return reply.code(404).send({ message: "Lobby not found" });
+            }
+            if (
+              privateLobby.visibility !== "public" &&
+              !request.body.previousToken &&
+              !validInvitation(privateLobby.id, request.body.invitation)
+            ) {
+              return reply.code(403).send({
+                message: "Join this private lobby with its code.",
+              });
+            }
+            topic = { ...topic, ...lobbyPrompt(privateLobby, topic) };
+            lobbyId = privateLobby.id;
+            state = privateLobby.state;
+            hostIdentity = privateLobby.creatorIdentity;
+            lobbyName = privateLobby.name;
+            joinedVisibility = privateLobby.visibility ?? "private";
+          } else {
+            state =
+              (await options.publicLobbyState.find(topic.id))?.state ??
+              "WAITING";
+            if (state === "EMPTY") state = "WAITING";
+          }
+
+          const participant = await newParticipant(request);
+          let participantIdentity = participant.identity;
+          if (request.body.previousToken) {
+            const verifiedIdentity =
+              await options.livekit.verifyParticipantToken(
+                request.body.previousToken,
+                await publicSessions.roomName(lobbyId),
+              );
+            if (!verifiedIdentity) {
+              return reply.code(401).send({
+                message:
+                  "Your room session expired. Rejoin the lobby to change roles.",
+              });
+            }
+            participantIdentity = verifiedIdentity;
+          }
+          const avatar =
+            participantIdentity === participant.accountId
+              ? participant.avatar
+              : null;
+          if (
+            state !== "WAITING" &&
+            (request.body.previousToken || request.body.intent === "debater")
+          ) {
+            return reply.code(409).send({
+              code: "ROUND_ALREADY_STARTED",
+              message: "Positions cannot change after the debate starts.",
+            });
+          }
+          const displayName =
+            request.body.intent === "debater"
+              ? request.body.displayName
+              : "Spectator";
+          const allocationResult = await allocation.join(
+            lobbyId,
+            participantIdentity,
+            request.body.intent,
+            displayName,
+            request.body.intent === "debater" ? request.body.sideIndex : null,
+            request.body.previousToken ? participantIdentity : undefined,
+            state !== "VOTING",
+            avatar,
+          );
+          if ("unavailable" in allocationResult) {
+            if (request.body.intent === "spectator") {
+              throw new Error("Spectator token allocation unexpectedly failed");
+            }
+            return reply.code(409).send({
+              code: "SIDE_UNAVAILABLE",
+              message: unavailableMessages[allocationResult.unavailable],
+              sideIndex: request.body.sideIndex,
+              topicTitle: topic.title,
+            });
+          }
+
+          if (request.body.previousToken) readiness.clear(lobbyId);
+          if (!topic.record && lobbyId === topic.id) {
+            try {
+              const publicLobby = await options.publicLobbyState.claimHost(
+                topic.id,
+                participantIdentity,
+              );
+              state = publicLobby.state;
+              hostIdentity = publicLobby.hostIdentity;
+              sessionId = publicLobby.sessionId ?? undefined;
+              await publicSessions.joined(lobbyId, participantIdentity);
+            } catch (cause) {
+              await allocation.leave(lobbyId, participantIdentity);
+              throw cause;
+            }
+          }
+          if (
+            (!topic.record && lobbyId === topic.id) ||
+            joinedVisibility === "public"
+          )
+            publishPublicChange();
+
+          return {
+            sessionId,
+            avatar,
+            voteEligible:
+              request.body.intent === "spectator" && state !== "VOTING",
+            lobbyId,
+            lobbyName,
+            visibility: joinedVisibility ?? "public",
+            state,
+            topicId: topic.id,
+            topicTitle: topic.title,
+            sides: [topic.sides[0], topic.sides[1]] satisfies [string, string],
+            participantIdentity,
+            displayName,
+            role: request.body.intent,
+            sideIndex: allocationResult.sideIndex,
+            isCreator: participantIdentity === hostIdentity,
+            hostIdentity,
+            livekitUrl: options.livekitPublicUrl,
+            token: allocationResult.token,
+          };
+        },
+      ),
   );
 
   app.post(
@@ -1334,72 +1881,84 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
-      if (!topic) return reply.code(404).send({ message: "Topic not found" });
-      const { lobbyId, token } = request.body;
-      const identity = await options.livekit.verifyParticipantToken(
-        token,
-        `debate-${lobbyId}`,
-      );
-      if (!identity)
-        return reply
-          .code(401)
-          .send({ message: "Your room session expired. Rejoin the lobby." });
-      let hostIdentity: string | null = null;
-      let state: JoinResult["state"] = "WAITING";
-      if (topic.record || lobbyId !== topic.id) {
-        const lobby = topic.record ?? (await findLobby(lobbyId));
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId);
+        if (!topic) return reply.code(404).send({ message: "Topic not found" });
+        const { lobbyId, token } = request.body;
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
+          await publicSessions.roomName(lobbyId),
+        );
+        if (!identity)
+          return reply
+            .code(401)
+            .send({ message: "Your room session expired. Rejoin the lobby." });
+        const lobby =
+          !topic.record && lobbyId === topic.id
+            ? await options.publicLobbyState.find(lobbyId)
+            : await findLobby(lobbyId);
         if (
-          lobby?.topicId !== topic.id ||
-          (topic.record && lobbyId !== topic.id) ||
-          (lobby.expiresAt && lobby.expiresAt <= new Date())
+          (topic.record || lobbyId !== topic.id) &&
+          (!lobby ||
+            !("creatorIdentity" in lobby) ||
+            lobby.topicId !== topic.id ||
+            (topic.record && lobbyId !== topic.id) ||
+            (lobby.expiresAt && lobby.expiresAt <= new Date()))
         ) {
           return reply.code(404).send({ message: "Lobby not found" });
         }
-        hostIdentity = lobby.creatorIdentity;
-        state = lobby.state;
-      } else {
-        const lobby = await options.publicLobbyState.find(topic.id);
-        hostIdentity = lobby?.hostIdentity ?? null;
-        state = lobby?.state ?? "WAITING";
-      }
-      try {
-        const participants = await options.livekit.listParticipants(
-          `debate-${lobbyId}`,
-        );
-        const lobby =
-          lobbyId === topic.id && !topic.record
-            ? await options.publicLobbyState.find(topic.id)
-            : await findLobby(lobbyId);
-        return {
-          ...votingSummary(lobby?.voting, identity),
-          hostIdentity,
-          state,
-          roundEndsAt: lobby?.roundEndsAt?.toISOString() ?? null,
-          turns: lobby?.turns ?? null,
-          serverTime: Date.now(),
-          participants: [
-            ...new Map(
-              participants.map((participant) => [
-                participant.identity,
-                {
-                  displayName: participant.displayName,
-                  identity: participant.identity,
-                  role: participant.role,
-                  sideIndex: participant.sideIndex,
-                },
-              ]),
-            ).values(),
-          ],
-        };
-      } catch {
-        return reply.code(503).send({
-          message:
-            "Participants could not be loaded. Your room connection is still available. Try again.",
-        });
-      }
-    },
+        try {
+          const participants = await options.livekit.listParticipants(
+            await publicSessions.roomName(lobbyId),
+          );
+          return {
+            readiness:
+              lobby?.state === "WAITING"
+                ? readiness.snapshot(
+                    lobbyId,
+                    readinessContext(
+                      lobby,
+                      await publicSessions.roomName(lobbyId),
+                    ),
+                    lobby.roundId ?? null,
+                    participants,
+                  )
+                : undefined,
+            ...votingSummary(lobby?.voting, identity),
+            roundId: lobby?.roundId ?? lobby?.voting?.roundId ?? null,
+            completedRounds: await options.debateResults.roundsFor(lobbyId),
+            currentPrompt: lobbyPrompt(lobby, topic),
+            hostIdentity: lobby
+              ? "creatorIdentity" in lobby
+                ? lobby.creatorIdentity
+                : lobby.hostIdentity
+              : null,
+            state: lobby?.state ?? "WAITING",
+            roundEndsAt: lobby?.roundEndsAt?.toISOString() ?? null,
+            turns: lobby?.turns ?? null,
+            serverTime: Date.now(),
+            participants: [
+              ...new Map(
+                participants.map((participant) => [
+                  participant.identity,
+                  {
+                    identity: participant.identity,
+                    displayName: participant.displayName,
+                    role: participant.role,
+                    sideIndex: participant.sideIndex,
+                  },
+                ]),
+              ).values(),
+            ],
+          };
+        } catch {
+          return reply.code(503).send({
+            message:
+              "Participants could not be loaded. Your room connection is still available. Try again.",
+          });
+        }
+      }),
   );
 
   app.post(
@@ -1420,90 +1979,92 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
-      if (!topic) return reply.code(404).send({ message: "Topic not found" });
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId);
+        if (!topic) return reply.code(404).send({ message: "Topic not found" });
 
-      const { lobbyId, message, token } = request.body;
-      if (lobbyId !== topic.id) {
-        return reply.code(404).send({ message: "Lobby not found" });
-      }
-      const roomName = `debate-${lobbyId}`;
-      const identity = await options.livekit.verifyParticipantToken(
-        token,
-        roomName,
-      );
-      if (!identity) {
-        return reply.code(401).send({
-          message: "Your room session expired. Rejoin the lobby.",
-        });
-      }
-
-      let participant;
-      try {
-        participant = (await options.livekit.listParticipants(roomName)).find(
-          (candidate) => candidate.identity === identity,
-        );
-      } catch {
-        return reply.code(503).send({
-          message: "The message service is temporarily unavailable. Try again.",
-        });
-      }
-      if (!participant) {
-        return reply.code(403).send({
-          message: "You must be in this lobby to send a message.",
-        });
-      }
-      if (participant.role !== "spectator") {
-        return reply.code(403).send({
-          message: "Only spectators can send audience messages.",
-        });
-      }
-
-      const policy = options.chatPolicy.check(roomName, identity, message);
-      if (!policy.allowed) {
-        const payload = {
-          code: policy.code,
-          message: policy.message,
-          ...(policy.retryAfterSeconds === undefined
-            ? {}
-            : { retryAfterSeconds: policy.retryAfterSeconds }),
-        };
-        if (policy.code === "INAPPROPRIATE_LANGUAGE") {
-          return reply.code(400).send(payload);
+        const { lobbyId, message, token } = request.body;
+        if (lobbyId !== topic.id) {
+          return reply.code(404).send({ message: "Lobby not found" });
         }
-        if (policy.code === "DUPLICATE_MESSAGE") {
-          return reply.code(409).send(payload);
-        }
-        return reply.code(429).send(payload);
-      }
-
-      const chatMessage = {
-        id: randomUUID(),
-        message,
-        senderIdentity: identity,
-        senderName: participant.displayName,
-        senderAvatar: participant.avatar ?? null,
-        timestamp: Date.now(),
-      };
-      try {
-        await options.livekit.broadcastData(
+        const roomName = await publicSessions.roomName(lobbyId);
+        const identity = await options.livekit.verifyParticipantToken(
+          token,
           roomName,
-          new TextEncoder().encode(JSON.stringify(chatMessage)),
-          CHAT_DATA_TOPIC,
         );
-      } catch {
-        return reply.code(503).send({
-          message: "Message could not be sent. Try again.",
-        });
-      }
-      messages.set(chatMessage.id, { roomName, value: chatMessage });
-      if (messages.size > 10_000) {
-        const oldest = messages.keys().next().value;
-        if (oldest) messages.delete(oldest);
-      }
-      return chatMessage;
-    },
+        if (!identity) {
+          return reply.code(401).send({
+            message: "Your room session expired. Rejoin the lobby.",
+          });
+        }
+
+        let participant;
+        try {
+          participant = (await options.livekit.listParticipants(roomName)).find(
+            (candidate) => candidate.identity === identity,
+          );
+        } catch {
+          return reply.code(503).send({
+            message:
+              "The message service is temporarily unavailable. Try again.",
+          });
+        }
+        if (!participant) {
+          return reply.code(403).send({
+            message: "You must be in this lobby to send a message.",
+          });
+        }
+        if (participant.role !== "spectator") {
+          return reply.code(403).send({
+            message: "Only spectators can send audience messages.",
+          });
+        }
+
+        const policy = options.chatPolicy.check(roomName, identity, message);
+        if (!policy.allowed) {
+          const payload = {
+            code: policy.code,
+            message: policy.message,
+            ...(policy.retryAfterSeconds === undefined
+              ? {}
+              : { retryAfterSeconds: policy.retryAfterSeconds }),
+          };
+          if (policy.code === "INAPPROPRIATE_LANGUAGE") {
+            return reply.code(400).send(payload);
+          }
+          if (policy.code === "DUPLICATE_MESSAGE") {
+            return reply.code(409).send(payload);
+          }
+          return reply.code(429).send(payload);
+        }
+
+        const chatMessage = {
+          id: randomUUID(),
+          message,
+          senderIdentity: identity,
+          senderName: participant.displayName,
+          senderAvatar: participant.avatar ?? null,
+          timestamp: Date.now(),
+        };
+        try {
+          await options.livekit.broadcastData(
+            roomName,
+            new TextEncoder().encode(JSON.stringify(chatMessage)),
+            CHAT_DATA_TOPIC,
+          );
+        } catch {
+          return reply.code(503).send({
+            message: "Message could not be sent. Try again.",
+          });
+        }
+        messages.set(chatMessage.id, { roomName, value: chatMessage });
+        if (messages.size > 10_000) {
+          const oldest = messages.keys().next().value;
+          if (oldest) messages.delete(oldest);
+        }
+        return chatMessage;
+      }),
   );
 
   const lastReactionAt = new Map<string, number>();
@@ -1539,7 +2100,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       if (lobbyId !== topic.id) {
         return reply.code(404).send({ message: "Lobby not found" });
       }
-      const roomName = `debate-${lobbyId}`;
+      const roomName = await publicSessions.roomName(lobbyId);
       const identity = await options.livekit.verifyParticipantToken(
         token,
         roomName,
@@ -1612,7 +2173,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       const { lobbyId, token, action, message } = request.body;
       if (!topic || topic.id !== lobbyId)
         return reply.code(404).send({ message: "Lobby not found" });
-      const roomName = `debate-${lobbyId}`;
+      const roomName = await publicSessions.roomName(lobbyId);
       const identity = await options.livekit.verifyParticipantToken(
         token,
         roomName,
@@ -1705,7 +2266,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
 
       const identity = await options.livekit.verifyParticipantToken(
         request.body.token,
-        `debate-${request.body.lobbyId}`,
+        await publicSessions.roomName(request.body.lobbyId),
       );
       if (!identity) {
         return reply.code(401).send({ message: "Your room session expired." });
@@ -1722,17 +2283,18 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       }
 
       const participants = await options.livekit.listParticipants(
-        `debate-${request.body.lobbyId}`,
+        await publicSessions.roomName(request.body.lobbyId),
       );
       await Promise.all(
         participants.map(async (participant) => {
           await allocation.leave(request.body.lobbyId, participant.identity);
           await options.livekit.removeParticipant(
-            `debate-${request.body.lobbyId}`,
+            await publicSessions.roomName(request.body.lobbyId),
             participant.identity,
           );
         }),
       );
+      readiness.clear(request.body.lobbyId);
       await options.privateLobbies.delete(request.body.lobbyId);
       if (privateLobby.visibility === "public") publishPublicChange();
       return { status: "ok" as const };
@@ -1752,52 +2314,59 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const topic = await resolveTopic(request.params.topicId);
-      if (!topic) {
-        return reply.code(404).send({ message: "Topic not found" });
-      }
-
-      const identity = await options.livekit.verifyParticipantToken(
-        request.body.token,
-        `debate-${request.body.lobbyId}`,
-      );
-      if (!identity) {
-        return reply.code(401).send({ message: "Your room session expired." });
-      }
-
-      if (topic.record || request.body.lobbyId !== topic.id) {
-        const privateLobby = await findLobby(request.body.lobbyId);
-        if (privateLobby?.topicId !== topic.id) {
-          return reply.code(404).send({ message: "Lobby not found" });
+    async (request, reply) =>
+      publicSessions.run(request.body.lobbyId, async () => {
+        const topic = await resolveTopic(request.params.topicId);
+        if (!topic) {
+          return reply.code(404).send({ message: "Topic not found" });
         }
-      }
 
-      await allocation.leave(request.body.lobbyId, identity);
-      await options.livekit.removeParticipant(
-        `debate-${request.body.lobbyId}`,
-        identity,
-      );
-      if (topic.record || request.body.lobbyId !== topic.id) {
-        const lobby = await findLobby(request.body.lobbyId);
-        if (lobby?.visibility === "public") publishPublicChange();
-      }
-      if (!topic.record && request.body.lobbyId === topic.id) {
-        const publicLobby = await options.publicLobbyState.find(topic.id);
-        if (publicLobby?.hostIdentity === identity) {
-          const remaining = await options.livekit.listParticipants(
-            `debate-${topic.id}`,
-          );
-          await options.publicLobbyState.updateHost(
-            topic.id,
-            identity,
-            remaining[0]?.identity ?? null,
-          );
+        const identity = await options.livekit.verifyParticipantToken(
+          request.body.token,
+          await publicSessions.roomName(request.body.lobbyId),
+        );
+        if (!identity) {
+          return reply
+            .code(401)
+            .send({ message: "Your room session expired." });
         }
-        publishPublicChange();
-      }
-      await refreshPublicTopic(topic);
-      return { status: "ok" as const };
-    },
+
+        if (topic.record || request.body.lobbyId !== topic.id) {
+          const privateLobby = await findLobby(request.body.lobbyId);
+          if (privateLobby?.topicId !== topic.id) {
+            return reply.code(404).send({ message: "Lobby not found" });
+          }
+        }
+
+        readiness.departed(request.body.lobbyId, identity);
+        await allocation.leave(request.body.lobbyId, identity);
+        await options.livekit.removeParticipant(
+          await publicSessions.roomName(request.body.lobbyId),
+          identity,
+        );
+        if (topic.record || request.body.lobbyId !== topic.id) {
+          const lobby = await findLobby(request.body.lobbyId);
+          if (lobby?.visibility === "public") publishPublicChange();
+        }
+        if (!topic.record && request.body.lobbyId === topic.id) {
+          await publicSessions.left(topic.id, identity);
+          const publicLobby = await options.publicLobbyState.find(topic.id);
+          if (publicLobby?.hostIdentity === identity) {
+            const remaining = await options.livekit.listParticipants(
+              await publicSessions.roomName(topic.id),
+            );
+            await options.publicLobbyState.updateHost(
+              topic.id,
+              identity,
+              remaining[0]?.identity ??
+                publicSessions.pending(topic.id)[0] ??
+                null,
+            );
+          }
+          publishPublicChange();
+        }
+        await refreshPublicTopic(topic);
+        return { status: "ok" as const };
+      }),
   );
 };

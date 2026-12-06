@@ -226,6 +226,11 @@ test("spectators can vote during voting and chat while debaters have a read-only
   await expect(
     spectator.getByRole("button", { name: /No: dreams are involuntary.*vote/ }),
   ).toHaveCount(0);
+  await expect(
+    page.getByText("Opponent: Not ready", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Ready", exact: true }).click();
+  await opponent.getByRole("button", { name: "Ready", exact: true }).click();
   await page.getByRole("button", { name: "Start debate", exact: true }).click();
   await expect(spectator.getByText("Debate in progress ...")).toBeVisible();
   await page.getByRole("button", { name: "End round", exact: true }).click();

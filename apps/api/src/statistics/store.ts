@@ -1,3 +1,5 @@
+import type { CompletedRound } from "../lobbies/history.js";
+
 export type DebateOutcome = "win" | "loss" | "draw";
 
 export type AccountStatistics = {
@@ -13,6 +15,9 @@ export type DebateParticipantResult = {
 };
 
 export interface DebateResultStore {
+  clearHistory(lobbyId: string): Promise<void>;
+  completeRound(summary: CompletedRound): Promise<void>;
+  roundsFor(lobbyId: string): Promise<CompletedRound[]>;
   recordResults(
     lobbyId: string,
     participants: DebateParticipantResult[],
@@ -38,8 +43,43 @@ export function calculateStatistics(
 
 export function createMemoryDebateResultStore(): DebateResultStore {
   const results = new Map<string, DebateOutcome>();
+  const history = new Map<string, CompletedRound>();
 
-  return {
+  const store: DebateResultStore = {
+    async clearHistory(lobbyId) {
+      for (const [id, summary] of history)
+        if (summary.lobbyId === lobbyId) history.delete(id);
+    },
+    async completeRound(summary) {
+      if (history.has(summary.roundId)) return;
+      const snapshot = structuredClone(summary);
+      history.set(snapshot.roundId, snapshot);
+      await store.recordResults(
+        snapshot.roundId,
+        snapshot.debaters.flatMap((debater, sideIndex) =>
+          debater.identity
+            ? [
+                {
+                  accountId: debater.identity,
+                  sideIndex: sideIndex === 0 ? 0 : 1,
+                },
+              ]
+            : [],
+        ),
+        snapshot.winningSide,
+      );
+    },
+    async roundsFor(lobbyId) {
+      return structuredClone(
+        [...history.values()]
+          .filter((round) => round.lobbyId === lobbyId)
+          .sort(
+            (a, b) =>
+              a.completedAt.localeCompare(b.completedAt) ||
+              a.roundId.localeCompare(b.roundId),
+          ),
+      );
+    },
     async recordResults(lobbyId, participants, winningSide) {
       for (const participant of participants) {
         const key = `${lobbyId}:${participant.accountId}`;
@@ -62,4 +102,5 @@ export function createMemoryDebateResultStore(): DebateResultStore {
       );
     },
   };
+  return store;
 }

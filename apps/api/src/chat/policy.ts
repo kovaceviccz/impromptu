@@ -172,6 +172,11 @@ export class ChatPolicy {
     this.#now = now;
   }
 
+  clearRoom(roomName: string) {
+    for (const key of this.#participants.keys())
+      if (key.startsWith(`${roomName}\u0000`)) this.#participants.delete(key);
+  }
+
   check(
     roomName: string,
     participantIdentity: string,

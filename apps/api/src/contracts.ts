@@ -45,6 +45,7 @@ export {
   type SpeakingTurns,
 } from "./topics/turns.js";
 export { type LobbyState } from "./lobbies/contract.js";
+export { type CompletedRound } from "./lobbies/history.js";
 export {
   errorSchema,
   chatMessageSchema,
@@ -62,6 +63,9 @@ export {
   type JoinByCodeInput,
   type JoinResult,
   type RoundResults,
+  roundPromptSchema,
+  type RoundPrompt,
+  type DebaterReadiness,
   lobbyTags,
   type LobbyCreateInput,
   type LobbyTag,

@@ -50,12 +50,38 @@ export function createPostgresPrivateLobbyStore(
       const entity = await orm.em.fork().findOne(PrivateLobbyEntity, { id });
       return entity ? toRecord(entity) : undefined;
     },
-    async updateState(id, expectedState, state, roundEndsAt, voting, turns) {
+    async updatePrompt(id, roundId, host, prompt) {
+      const updated = await orm.em
+        .fork()
+        .nativeUpdate(
+          PrivateLobbyEntity,
+          { id: id, state: "WAITING", roundId, creatorIdentity: host },
+          { currentPrompt: prompt },
+        );
+      return updated > 0;
+    },
+    async updateState(
+      id,
+      expectedState,
+      state,
+      roundEndsAt,
+      voting,
+      roundId,
+      expectedRoundId,
+      turns,
+    ) {
       const updated = await orm.em.fork().nativeUpdate(
         PrivateLobbyEntity,
-        { id, state: expectedState },
+        {
+          id,
+          state: expectedState,
+          ...(expectedRoundId !== undefined
+            ? { roundId: expectedRoundId }
+            : {}),
+        },
         {
           state,
+          ...(roundId !== undefined ? { roundId } : {}),
           ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
           ...(voting !== undefined ? { voting } : {}),
           ...(turns !== undefined ? { turns } : {}),
@@ -84,15 +110,15 @@ export function createPostgresPrivateLobbyStore(
             lobby.voting && Date.parse(lobby.voting.endsAt) <= now.getTime(),
         );
     },
-    async submitVote(id, identity, choice) {
+    async submitVote(id, identity, roundId, choice) {
       const rows: unknown[] = await orm.em
         .fork()
         .getConnection()
         .execute(
           `update "private_lobby" set voting = jsonb_set(voting, '{votes}', (voting->'votes') || jsonb_build_object(?::text, ?::text))
          where "id" = ? and state = 'VOTING' and (voting->>'endsAt')::timestamptz > clock_timestamp()
-         and jsonb_exists(voting->'eligible', ?::text) returning "id"`,
-          [identity, choice, id, identity],
+         and voting->>'roundId' = ? and jsonb_exists(voting->'eligible', ?::text) returning "id"`,
+          [identity, choice, id, roundId, identity],
         );
       return rows.length > 0;
     },
@@ -111,6 +137,8 @@ function toRecord(entity: PrivateLobbyEntity): PrivateLobbyRecord {
     tags: entity.tags,
     visibility: entity.visibility,
     state: entity.state,
+    roundId: entity.roundId,
+    currentPrompt: entity.currentPrompt,
     roundEndsAt: entity.roundEndsAt,
     turns: entity.turns,
     voting: entity.voting,
