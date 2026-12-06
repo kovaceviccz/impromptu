@@ -33,7 +33,7 @@ export function PreparationTools() {
           setOpen(next);
       }}
     >
-      <DialogTrigger render={<Button variant="outline" size="sm" />}>
+      <DialogTrigger render={<Button variant="outline" />}>
         Preparation
       </DialogTrigger>
       <DialogContent className="sm:max-w-3xl">

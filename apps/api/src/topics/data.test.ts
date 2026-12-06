@@ -11,7 +11,7 @@ describe("demo topic coverage", () => {
       const count = seeded.filter(
         (topic) => topic.category === category,
       ).length;
-      const minimumCount = category === "Miscellaneous" ? 0 : 1;
+      const minimumCount = 1;
       expect(count).toBeGreaterThanOrEqual(minimumCount);
       expect(count).toBeLessThanOrEqual(2);
     }
@@ -29,7 +29,7 @@ describe("demo topic coverage", () => {
       demoTopicDefinitions.some(
         (topic) => topic.name === "Demo: Should AI judge debates?",
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("preserves the three starter rooms and the full prewritten library", () => {

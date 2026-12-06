@@ -1,12 +1,12 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   roundPromptSchema,
   topicCategories,
-  topicPresets,
+  type TopicPrompt,
   type RoundPrompt,
 } from "@impromptu/api/contracts";
 
-import { changeRoundPrompt } from "~/api";
+import { changeRoundPrompt, getPrompts } from "~/api";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -27,6 +27,30 @@ export function RoundPromptEditor({
   onSaved?: () => void;
 }) {
   const id = useId();
+  const [presets, setPresets] = useState<TopicPrompt[]>([]);
+  const [libraryError, setLibraryError] = useState(false);
+  const [libraryAttempt, setLibraryAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    void getPrompts(controller.signal).then(
+      (items) => {
+        if (active) {
+          setPresets(items);
+          setLibraryError(false);
+        }
+      },
+      () => {
+        if (active) setLibraryError(true);
+      },
+    );
+    return () => {
+      active = false;
+      controller.abort(
+        `Prompt library request ${libraryAttempt} was superseded.`,
+      );
+    };
+  }, [libraryAttempt]);
   const [draft, setDraft] = useState(prompt);
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
@@ -85,7 +109,7 @@ export function RoundPromptEditor({
           <select
             id={`${id}-preset`}
             value={
-              topicPresets.find(
+              presets.find(
                 (preset) =>
                   preset.title === draft.title &&
                   preset.sides[0] === draft.sides[0] &&
@@ -95,7 +119,7 @@ export function RoundPromptEditor({
             }
             className="w-full min-w-0 rounded-lg border border-input bg-background p-2"
             onChange={(event) => {
-              const preset = topicPresets.find(
+              const preset = presets.find(
                 (item) => item.id === event.target.value,
               );
               if (preset)
@@ -107,13 +131,28 @@ export function RoundPromptEditor({
             }}
           >
             <option value="">Custom prompt</option>
-            {topicPresets.map((preset) => (
+            {presets.map((preset) => (
               <option key={preset.id} value={preset.id}>
                 {preset.title}
               </option>
             ))}
           </select>
         </div>
+        {libraryError ? (
+          <div className="grid gap-2">
+            <p role="alert" className="text-sm text-destructive">
+              The prompt library could not be loaded. You can still write a
+              custom prompt.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setLibraryAttempt((value) => value + 1)}
+            >
+              Retry loading prompts
+            </Button>
+          </div>
+        ) : null}
         <label htmlFor={`${id}-title`} className="grid min-w-0 gap-1.5">
           <span>Prompt</span>
           <Input
@@ -132,7 +171,9 @@ export function RoundPromptEditor({
             className="grid min-w-0 gap-1.5"
             key={side}
           >
-            <span>Side {side + 1}</span>
+            <span>
+              {side === 0 ? "Affirmative position" : "Opposing position"}
+            </span>
             <Input
               id={`${id}-side-${side}`}
               required

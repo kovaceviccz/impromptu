@@ -8,14 +8,23 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RoundPromptEditor } from "./round-prompt-editor";
-import { changeRoundPrompt } from "~/api";
+import { changeRoundPrompt, getPrompts } from "~/api";
 import { topicPresets } from "@impromptu/api/contracts";
 
 vi.mock("~/api", () => ({
+  getPrompts: vi.fn<typeof import("~/api").getPrompts>(),
   changeRoundPrompt: vi.fn<typeof import("~/api").changeRoundPrompt>(),
 }));
+beforeEach(() => {
+  vi.mocked(getPrompts).mockResolvedValue(
+    topicPresets.map((preset) => ({
+      ...preset,
+      sides: [preset.sides[0], preset.sides[1]],
+    })),
+  );
+});
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
@@ -35,6 +44,7 @@ const session = {
 it("selects a preset, permits custom edits, and saves to the same lobby and round", async () => {
   vi.mocked(changeRoundPrompt).mockResolvedValue(prompt);
   render(<RoundPromptEditor {...session} prompt={prompt} />);
+  await screen.findByRole("option", { name: "Is lying ever moral?" });
   fireEvent.change(screen.getByLabelText("Choose a preset", { exact: true }), {
     target: { value: "moral-lying" },
   });
@@ -42,8 +52,12 @@ it("selects a preset, permits custom edits, and saves to the same lobby and roun
   expect(screen.getByLabelText("Prompt", { exact: true })).toHaveValue(
     preset.title,
   );
-  expect(screen.getByLabelText("Side 1")).toHaveValue(preset.sides[0]);
-  expect(screen.getByLabelText("Side 2")).toHaveValue(preset.sides[1]);
+  expect(screen.getByLabelText("Affirmative position")).toHaveValue(
+    preset.sides[0],
+  );
+  expect(screen.getByLabelText("Opposing position")).toHaveValue(
+    preset.sides[1],
+  );
   expect(screen.getByLabelText("Category", { exact: true })).toHaveValue(
     preset.category,
   );
@@ -103,4 +117,45 @@ it("prevents duplicate submissions and retries a failed save without losing the 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
   );
   expect(await screen.findByText("Prompt saved for this round.")).toBeVisible();
+});
+
+it("uses the edited server library rather than bundled presets", async () => {
+  vi.mocked(getPrompts).mockResolvedValue([
+    {
+      id: "new-library-prompt",
+      title: "An administrator's new question?",
+      sides: ["For", "Against"],
+      category: "Society",
+    },
+  ]);
+  render(<RoundPromptEditor {...session} prompt={prompt} />);
+  await screen.findByRole("option", {
+    name: "An administrator's new question?",
+  });
+  expect(
+    screen.queryByRole("option", { name: "Is lying ever moral?" }),
+  ).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Choose a preset", { exact: true }), {
+    target: { value: "new-library-prompt" },
+  });
+  expect(screen.getByLabelText("Prompt", { exact: true })).toHaveValue(
+    "An administrator's new question?",
+  );
+});
+
+it("lets custom editing continue after a library failure and retries loading", async () => {
+  vi.mocked(getPrompts)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce([]);
+  render(<RoundPromptEditor {...session} prompt={prompt} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "write a custom prompt",
+  );
+  expect(screen.getByLabelText("Prompt", { exact: true })).toBeEnabled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Retry loading prompts" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+  );
 });

@@ -77,6 +77,7 @@ import {
   useActionData,
   useLocation,
   useNavigate,
+  useNavigation,
   useParams,
   redirect,
 } from "react-router";
@@ -1097,7 +1098,7 @@ function ParticipantStatus({
   const connectedOnce = useRef(false);
   const unavailable = useRef(false);
   const refresh = useCallback(() => {
-    if (unavailable.current) return;
+    if (connection !== ConnectionState.Connected || unavailable.current) return;
     const currentRequest = ++requestId.current;
     void getRoomParticipants({ topicId, lobbyId, token }).then(
       (status) => {
@@ -1120,10 +1121,10 @@ function ParticipantStatus({
         );
       },
     );
-  }, [lobbyId, onPrivateLobbyNotFound, onStatus, token, topicId]);
+  }, [connection, lobbyId, onPrivateLobbyNotFound, onStatus, token, topicId]);
   useEffect(() => {
     if (connection === ConnectionState.Connected) connectedOnce.current = true;
-    if (!connectedOnce.current) return undefined;
+    if (connection !== ConnectionState.Connected) return undefined;
     refresh();
     const interval = setInterval(refresh, 2000);
     return () => {
@@ -2422,7 +2423,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       forgetRoom(join.topicId);
       setLeaving(true);
       if (join.isCreator) {
-        void navigate("/", { replace: true });
+        void navigate("/", { replace: true, state: { lobbyClosed: true } });
       } else {
         setPrivateLobbyClosed(true);
       }
@@ -2968,6 +2969,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
 }
 
 export default function Debate() {
+  const navigation = useNavigation();
   const actionResult = useActionData<typeof clientAction>();
   const { topicId } = useParams();
   const saved = topicId ? recalledRoom(topicId) : undefined;
@@ -2988,7 +2990,8 @@ export default function Debate() {
         incoming.sessionId === saved.sessionId))
       ? saved
       : incoming;
-  if (!result) return <Navigate to="/" replace />;
+  if (!result)
+    return navigation.state === "idle" ? <Navigate to="/" replace /> : null;
 
   if ("code" in result) return <Navigate to="/" replace />;
 

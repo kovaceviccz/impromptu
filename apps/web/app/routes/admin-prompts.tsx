@@ -151,7 +151,7 @@ function PromptFields({
           aria-invalid={Boolean(fieldErrors.title)}
           defaultValue={defaults?.title}
           id={`${inputPrefix}-title`}
-          maxLength={120}
+          maxLength={80}
           name="title"
           required
         />
@@ -186,7 +186,7 @@ function PromptFields({
         ) : null}
       </label>
       <label className="grid gap-1.5 text-sm" htmlFor={`${inputPrefix}-side0`}>
-        Side 1
+        Affirmative position
         <Input
           aria-invalid={Boolean(fieldErrors.sides)}
           defaultValue={defaults?.sides[0]}
@@ -197,7 +197,7 @@ function PromptFields({
         />
       </label>
       <label className="grid gap-1.5 text-sm" htmlFor={`${inputPrefix}-side1`}>
-        Side 2
+        Opposing position
         <Input
           aria-invalid={Boolean(fieldErrors.sides)}
           defaultValue={defaults?.sides[1]}

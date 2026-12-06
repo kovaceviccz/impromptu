@@ -159,16 +159,22 @@ Only spectators send messages, while debaters receive a read-only transcript;
 the LiveKit token enforces the same restriction.
 
 Chat follows familiar messaging conventions: participant name, message, and
-local timestamp. Avatars and repeated divider lines are omitted when they add no
-information. The composer keeps its text input and adjacent action at the same
-height.
+local timestamp. Compact account avatars appear beside names in chat and the
+participant roster; guests use the default avatar. Repeated divider lines are
+omitted. The composer keeps its text input and adjacent action at the same height.
 
 The message list owns its scrolling. Adding chat should not turn the entire room
 into a long page or displace the debate media.
 
+Light and dark themes keep the same layout and control proportions. The theme
+control appears in the navigation, and the browser remembers the selected theme.
+Both themes retain readable text and the affirmative and opposing colors.
+
 == Motion
 
 Motion explains a state change. A result can resize to show a changed share.
+Spectator reactions float briefly over the room and fade; the speaking timer
+marks the active debater and warns when their turn is nearly over.
 Navigation controls do not animate while idle. The interface avoids ornamental
 page transitions, pulsing controls, and movement added only to attract
 attention.

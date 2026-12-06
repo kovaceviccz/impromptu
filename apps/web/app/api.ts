@@ -72,8 +72,9 @@ export async function getTopics() {
   return readResponse(response, apiContract.topics.response);
 }
 
-export async function getPrompts() {
+export async function getPrompts(signal?: AbortSignal) {
   const response = await fetch(apiContract.prompts.path, {
+    signal,
     headers: { accept: "application/json" },
   });
   return readResponse(response, apiContract.prompts.response);

@@ -107,6 +107,10 @@ export function createPublicRoomSessions(options: {
       if (current?.emptySince)
         await options.state.markEmpty(id, current.sessionId ?? null, null);
     },
+    async close(id: string) {
+      joining.delete(id);
+      await check(id, true);
+    },
     async left(id: string, identity: string) {
       joining.get(id)?.delete(identity);
       await check(id, true);

@@ -249,6 +249,7 @@ vi.mock("../api", async (importOriginal) => ({
   submitVote: submitVoteRequest,
   getRoomParticipants: getParticipants,
   sendRoomChatMessage: sendChat,
+  getPrompts: vi.fn<typeof import("../api").getPrompts>().mockResolvedValue([]),
   updateRoomChatMessage: updateChat,
   sendRoomReaction: sendReaction,
   submitReport: vi
@@ -1751,7 +1752,7 @@ describe("Participant roster", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    await waitFor(() => expect(getParticipants).toHaveBeenCalledTimes(2));
+    expect(getParticipants).toHaveBeenCalledTimes(1);
     getParticipants.mockResolvedValue({
       hostIdentity: null,
       state: "VOTING",
@@ -1887,6 +1888,71 @@ describe("Participant roster", () => {
     fireEvent.click(screen.getByRole("button", { name: "Go to home" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(await screen.findByText("/")).toBeVisible();
+  });
+
+  it("preserves the closure explanation when the creator discovers a removed lobby", async () => {
+    getParticipants.mockRejectedValue(
+      new ApiError("Private lobby not found", 404),
+    );
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/debates/:topicId",
+          element: (
+            <DebateExperience
+              join={{
+                ...spectatorJoin,
+                isCreator: true,
+                lobbyName: "Our lobby",
+              }}
+            />
+          ),
+        },
+        { path: "/", element: <LocationProbe /> },
+      ],
+      { initialEntries: ["/debates/dream-cheating"] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.state).toEqual({ lobbyClosed: true });
+  });
+
+  it("keeps closure navigation state after restoring a room from tab storage", async () => {
+    rememberRoom({
+      ...spectatorJoin,
+      participantIdentity: "c0000000-0000-4000-8000-000000000010",
+    });
+    let releaseHome!: () => void;
+    const homeReady = new Promise<void>((resolve) => {
+      releaseHome = resolve;
+    });
+    const router = createMemoryRouter(
+      [
+        { path: "/debates/:topicId", element: <Debate /> },
+        {
+          path: "/",
+          loader: async () => {
+            await homeReady;
+            return null;
+          },
+          element: <LocationProbe />,
+        },
+      ],
+      { initialEntries: ["/debates/dream-cheating"] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(roomState.lobbyCallback).toBeDefined());
+    act(() =>
+      roomState.lobbyCallback?.({
+        payload: new TextEncoder().encode(
+          JSON.stringify({ type: "lobby-closed" }),
+        ),
+      }),
+    );
+    await waitFor(() => expect(router.state.navigation.state).toBe("loading"));
+    await act(async () => releaseHome());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.state).toEqual({ lobbyClosed: true });
   });
 
   it("returns participants home when an admin closes their lobby", async () => {
@@ -3126,10 +3192,10 @@ describe("lobby round history", () => {
     const settings = screen.getByRole("dialog", { name: "Change topic" });
     const title = within(settings).getByLabelText("Prompt", { exact: true });
     fireEvent.change(title, { target: { value: "A new shared question?" } });
-    fireEvent.change(within(settings).getByLabelText("Side 1"), {
+    fireEvent.change(within(settings).getByLabelText("Affirmative position"), {
       target: { value: "New affirmative" },
     });
-    fireEvent.change(within(settings).getByLabelText("Side 2"), {
+    fireEvent.change(within(settings).getByLabelText("Opposing position"), {
       target: { value: "New opposing" },
     });
     const nextPrompt = {

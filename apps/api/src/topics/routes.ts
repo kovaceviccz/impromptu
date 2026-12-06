@@ -167,6 +167,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         id = generatePromptId(request.body.title, existingIds);
         prompt = await options.prompts.create({ ...request.body, id });
       }
+      publishPublicChange();
       return prompt;
     },
   );
@@ -201,6 +202,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       );
       if (!prompt)
         return reply.code(404).send({ message: "Prompt not found." });
+      publishPublicChange();
       return prompt;
     },
   );
@@ -230,6 +232,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           .send({ message: "Administrator access required." });
       if (!(await options.prompts.delete(request.params.promptId)))
         return reply.code(404).send({ message: "Prompt not found." });
+      publishPublicChange();
       return { status: "ok" as const };
     },
   );
@@ -240,7 +243,9 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   );
   const publicSessions = createPublicRoomSessions({
     state: options.publicLobbyState,
-    isReusable: async (id) => Boolean(await options.prompts.find(id)),
+    isReusable: async (id) =>
+      Boolean(await options.prompts.find(id)) ||
+      Boolean(await options.publicLobbyState.find(id)),
     results: options.debateResults,
     livekit: options.livekit,
     onChange: publishPublicChange,
@@ -397,19 +402,20 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         (await options.prompts.list()).map((prompt) => [prompt.id, prompt]),
       );
       const publicLobbies = await Promise.all(
-        (await options.publicLobbyState.list())
-          .filter((lobby) => prompts.has(lobby.topicId))
-          .map(async (lobby) => ({
-            id: lobby.topicId,
-            title: prompts.get(lobby.topicId)!.title,
-            visibility: "public" as const,
-            state: lobby.state,
-            participantCount: (
-              await options.livekit.listParticipants(
-                await publicSessions.roomName(lobby.topicId),
-              )
-            ).length,
-          })),
+        (await options.publicLobbyState.list()).map(async (lobby) => ({
+          id: lobby.topicId,
+          title:
+            lobby.currentPrompt?.title ??
+            prompts.get(lobby.topicId)?.title ??
+            lobby.topicId,
+          visibility: "public" as const,
+          state: lobby.state,
+          participantCount: (
+            await options.livekit.listParticipants(
+              await publicSessions.roomName(lobby.topicId),
+            )
+          ).length,
+        })),
       );
       return [...adminLobbies, ...publicLobbies].filter(
         (lobby) => lobby.participantCount > 0,
@@ -430,56 +436,59 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
       },
     },
-    async (request, reply) => {
-      const token = request.cookies[SESSION_COOKIE];
-      if (!(await requireAdmin(request)))
-        return reply.code(token ? 403 : 401).send({
-          message: token
-            ? "Administrator access required."
-            : "Log in to continue.",
-        });
-      const lobbyId = request.params.lobbyId;
-      const privateLobby = await findLobby(lobbyId);
-      const publicLobby = privateLobby
-        ? undefined
-        : await options.publicLobbyState.find(lobbyId);
-      if (
-        !privateLobby &&
-        (!publicLobby || !(await options.prompts.find(lobbyId)))
-      )
-        return reply.code(404).send({ message: "Lobby not found." });
+    async (request, reply) =>
+      publicSessions.run(request.params.lobbyId, async () => {
+        const token = request.cookies[SESSION_COOKIE];
+        if (!(await requireAdmin(request)))
+          return reply.code(token ? 403 : 401).send({
+            message: token
+              ? "Administrator access required."
+              : "Log in to continue.",
+          });
+        const lobbyId = request.params.lobbyId;
+        const privateLobby = await findLobby(lobbyId);
+        const publicLobby = privateLobby
+          ? undefined
+          : await options.publicLobbyState.find(lobbyId);
+        if (!privateLobby && !publicLobby)
+          return reply.code(404).send({ message: "Lobby not found." });
 
-      const roomName = await publicSessions.roomName(lobbyId);
-      const participants = await options.livekit.listParticipants(roomName);
-      if (participants.length > 0) {
-        try {
-          await options.livekit.broadcastData(
-            roomName,
-            new TextEncoder().encode(JSON.stringify({ type: "lobby-closed" })),
-            "impromptu.lobby",
-          );
-        } catch (error) {
-          request.log.error({ err: error, lobbyId }, "Could not notify lobby");
-          return reply
-            .code(503)
-            .send({ message: "The lobby could not be closed. Try again." });
+        const roomName = await publicSessions.roomName(lobbyId);
+        const participants = await options.livekit.listParticipants(roomName);
+        if (participants.length > 0) {
+          try {
+            await options.livekit.broadcastData(
+              roomName,
+              new TextEncoder().encode(
+                JSON.stringify({ type: "lobby-closed" }),
+              ),
+              "impromptu.lobby",
+            );
+          } catch (error) {
+            request.log.error(
+              { err: error, lobbyId },
+              "Could not notify lobby",
+            );
+            return reply
+              .code(503)
+              .send({ message: "The lobby could not be closed. Try again." });
+          }
         }
-      }
-      await Promise.all(
-        participants.map(async ({ identity }) => {
-          await allocation.leave(lobbyId, identity);
-          await options.livekit.removeParticipant(roomName, identity);
-        }),
-      );
-      if (privateLobby) {
-        await options.privateLobbies.delete(lobbyId);
-        if (privateLobby.visibility === "public") publishPublicChange();
-      } else {
-        await options.publicLobbyState.delete(lobbyId);
-        publishPublicChange();
-      }
-      return { status: "ok" as const };
-    },
+        await Promise.all(
+          participants.map(async ({ identity }) => {
+            await allocation.leave(lobbyId, identity);
+            await options.livekit.removeParticipant(roomName, identity);
+          }),
+        );
+        if (privateLobby) {
+          await options.privateLobbies.delete(lobbyId);
+          if (privateLobby.visibility === "public") publishPublicChange();
+        } else {
+          await publicSessions.close(lobbyId);
+          publishPublicChange();
+        }
+        return { status: "ok" as const };
+      }),
   );
   app.post(
     topicContracts.invitationPreview.path,
@@ -564,16 +573,15 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       ? refreshPublicTopic
       : async (topic: ResolvedTopic) => topic;
     const starter = await options.prompts.find(id);
-    if (starter) {
-      const state = await options.publicLobbyState.find(id);
-      const featured = topics.find((topic) => topic.id === starter.id);
+    const state = await options.publicLobbyState.find(id);
+    const prompt = state?.currentPrompt ?? starter;
+    if (prompt) {
       return refresh({
-        id: starter.id,
-        title: starter.title,
-        sides: [starter.sides[0], starter.sides[1]],
-        category: starter.category,
-        tags: featured?.tags,
-        ...state?.currentPrompt,
+        id,
+        title: prompt.title,
+        sides: [prompt.sides[0], prompt.sides[1]],
+        category: prompt.category,
+        tags: topics.find((topic) => topic.id === id)?.tags,
       });
     }
     const record = await findLobby(id);
@@ -655,25 +663,19 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       : topic;
   }
   async function publicTopics(): Promise<ResolvedTopic[]> {
-    const prompts = await options.prompts.list();
-    const startedPrompts = await Promise.all(
-      prompts.map(async (prompt) => {
-        if (!(await options.publicLobbyState.find(prompt.id))) return undefined;
-        const featured = topics.find((topic) => topic.id === prompt.id);
-        return {
-          id: prompt.id,
-          title: prompt.title,
-          sides: [prompt.sides[0], prompt.sides[1]] as [string, string],
-          category: prompt.category,
-          tags: featured?.tags,
-        };
-      }),
+    const startedPrompts = await options.publicLobbyState.list();
+    const order = new Map<string, number>(
+      topics.map((topic, index) => [topic.id, index]),
+    );
+    startedPrompts.sort(
+      (a, b) =>
+        (order.get(a.topicId) ?? topics.length) -
+          (order.get(b.topicId) ?? topics.length) ||
+        a.topicId.localeCompare(b.topicId),
     );
     const created = await options.privateLobbies.listPublic();
     const resolved = await Promise.all([
-      ...startedPrompts
-        .filter((topic) => topic !== undefined)
-        .map((topic) => resolveTopic(topic.id)),
+      ...startedPrompts.map((lobby) => resolveTopic(lobby.topicId)),
       ...created
         .filter((record) => record.topicId === record.id)
         .map((record) => resolveTopic(record.id)),
@@ -770,7 +772,6 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     return publicSessions.run(lobbyId, async () => {
       if (
         publicLobby &&
-        (await options.prompts.find(lobbyId)) &&
         !(
           await options.livekit.listParticipants(
             await publicSessions.roomName(lobbyId),
@@ -859,7 +860,6 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     return publicSessions.run(lobbyId, async () => {
       if (
         publicLobby &&
-        (await options.prompts.find(lobbyId)) &&
         !(
           await options.livekit.listParticipants(
             await publicSessions.roomName(lobbyId),
@@ -2078,6 +2078,18 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
                 topic.id,
                 participantIdentity,
               );
+              if (!publicLobby.currentPrompt && publicLobby.hostIdentity) {
+                await options.publicLobbyState.updatePrompt(
+                  topic.id,
+                  publicLobby.roundId ?? null,
+                  publicLobby.hostIdentity,
+                  {
+                    title: topic.title,
+                    sides: topic.sides,
+                    category: topic.category ?? "Miscellaneous",
+                  },
+                );
+              }
               state = publicLobby.state;
               hostIdentity = publicLobby.hostIdentity;
               sessionId = publicLobby.sessionId ?? undefined;

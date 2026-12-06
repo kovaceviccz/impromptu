@@ -179,6 +179,14 @@ export const accountRoutes: FastifyPluginAsyncZod<
     },
     async (request, reply) => {
       const { email, password, username } = request.body;
+      if (adminEmailSet.has(email.toLowerCase())) {
+        return reply.code(409).send({
+          message: "This email address is reserved for an administrator.",
+          fieldErrors: {
+            email: "This email address is reserved. Contact the site operator.",
+          },
+        });
+      }
       const result = await accounts.create({
         email,
         passwordHash: await hashPassword(password),
@@ -311,6 +319,17 @@ export const accountRoutes: FastifyPluginAsyncZod<
         return reply.code(401).send({ message: "Log in to continue." });
       }
 
+      if (
+        request.body.email.toLowerCase() !== account.email.toLowerCase() &&
+        adminEmailSet.has(request.body.email.toLowerCase())
+      ) {
+        return reply.code(409).send({
+          message: "This email address is reserved for an administrator.",
+          fieldErrors: {
+            email: "This email address is reserved. Contact the site operator.",
+          },
+        });
+      }
       const result = await accounts.update(account.id, request.body);
       if (!result) {
         reply.clearCookie(SESSION_COOKIE, { path: "/" });
@@ -324,7 +343,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
           ),
         });
       }
-      return result;
+      return { account: withAdminAccess(result.account) };
     },
   );
 
@@ -350,7 +369,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
         reply.clearCookie(SESSION_COOKIE, { path: "/" });
         return reply.code(401).send({ message: "Log in to continue." });
       }
-      return result;
+      return { account: withAdminAccess(result.account) };
     },
   );
 

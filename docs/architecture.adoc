@@ -148,7 +148,9 @@ deletes the session. `GET /api/auth/session` reports the current account, or
 none, while account-only endpoints such as `GET /api/account` answer `401`
 without a valid session.
 
-Administrators are configured by email address through `ADMIN_EMAILS`.
+Administrators are configured by email address through `ADMIN_EMAILS`, after
+creating their accounts. Registration and profile changes cannot claim a
+configured administrator address.
 Disabling an account records its disabled timestamp and deletes its sessions;
 disabled accounts cannot create new sessions or use existing ones.
 User-submitted reports are stored with an optional reporter account, and the
@@ -177,13 +179,24 @@ The API remains the source for application decisions, while LiveKit remains the
 source for connected-room state. The frontend does not copy either source into
 a global application store.
 
-The API supplies three starter topics. A person can create another topic with a
-question, two positions, and public or private visibility. Each topic is its
-lobby, so its topic ID also identifies its LiveKit room. Created topics and their
-creator identities are stored in PostgreSQL through MikroORM. Public created
-topics appear beside the starters; private topics require a code and stay out of
-public discovery. Codes are hashed at rest. Created topics and codes do not
-expire automatically. The creator can close a created topic.
+The API stores the shared prompt library in PostgreSQL. Administrators can add,
+edit, or delete prompts. Creating a lobby copies its chosen question and
+positions into the lobby; editing or deleting a library prompt does not change an existing
+round or its completed results. The host can select a new prompt while waiting
+for the next round.
+
+Each topic identifies one lobby. LiveKit room names can include a session
+generation so that resetting an empty reusable room invalidates its previous
+tokens. Created topics and creator identities are stored through MikroORM.
+Public topics appear in discovery; private topics require a code or an invitation
+and stay out of public discovery. Codes are hashed at rest. Created topics and
+codes do not expire automatically. The creator can close a created topic.
+
+Preparation notes and evidence are private to their owner. Guests save them in
+browser storage. Signed-in accounts save them in PostgreSQL, with revision
+checks to prevent one device from overwriting a newer save from another device.
+Chat messages remain ephemeral. Editing and deletion require the sender's room
+identity; muting affects only the viewer's browser.
 
 Administrators can close active private or public lobbies. Before removing
 participants, the API sends a reliable lobby-closed notification; each browser

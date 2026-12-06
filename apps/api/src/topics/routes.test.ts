@@ -1,4 +1,4 @@
-import { topicPresets } from "./data.js";
+import { topicPresets, topics as starterTopics } from "./data.js";
 import {
   createMemoryPublicLobbyStateStore,
   type PublicLobbyStateStore,
@@ -160,6 +160,161 @@ async function readyDebaters(
 }
 
 describe("API contracts", () => {
+  it("keeps carousel ordering stable when persisted room rows are reordered", async () => {
+    const publicLobbyState = createMemoryPublicLobbyStateStore(
+      [...starterTopics].reverse().map((topic) => ({
+        topicId: topic.id,
+        state: "WAITING",
+        hostIdentity: null,
+      })),
+    );
+    const app = await testApp(fakeLiveKit().gateway, undefined, {
+      publicLobbyState,
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: apiContract.topics.path,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().map((topic: { id: string }) => topic.id)).toEqual(
+      starterTopics.map((topic) => topic.id),
+    );
+  });
+  it("closes the current reusable room generation and revokes it before another group joins", async () => {
+    const accounts = createMemoryAccountStore();
+    const admin = await accounts.create({
+      username: "moderator",
+      email: "admin@example.com",
+      passwordHash: "unused",
+    });
+    if ("duplicates" in admin) throw new Error("Admin creation failed");
+    const session = await accounts.createSession(admin.account.id);
+    const publicLobbyState = createMemoryPublicLobbyStateStore([
+      {
+        topicId: "dream-cheating",
+        sessionId: "old-generation",
+        state: "WAITING",
+        hostIdentity: "host",
+      },
+    ]);
+    const livekit = fakeLiveKit();
+    const roomName = "debate-dream-cheating-old-generation";
+    livekit.active.set(roomName, [
+      {
+        identity: "host",
+        displayName: "Host",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(livekit.gateway, undefined, {
+      accounts,
+      publicLobbyState,
+      adminEmails: ["admin@example.com"],
+    });
+    const listed = await app.inject({
+      method: "GET",
+      url: apiContract.adminLobbies.path,
+      cookies: { [SESSION_COOKIE]: session.token },
+    });
+    expect(listed.json()).toContainEqual(
+      expect.objectContaining({ id: "dream-cheating", participantCount: 1 }),
+    );
+    const closed = await app.inject({
+      method: "POST",
+      url: "/api/admin/lobbies/dream-cheating/close",
+      cookies: { [SESSION_COOKIE]: session.token },
+    });
+    expect(closed.statusCode).toBe(200);
+    expect(livekit.removed).toEqual([{ roomName, identity: "host" }]);
+    expect(livekit.broadcasts[0]?.roomName).toBe(roomName);
+    const reset = await publicLobbyState.find("dream-cheating");
+    expect(reset?.state).toBe("EMPTY");
+    expect(reset?.sessionId).not.toBe("old-generation");
+    const joined = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/join",
+      payload: { intent: "spectator" },
+    });
+    expect(joined.statusCode).toBe(200);
+    expect(livekit.issuedRooms.at(-1)).not.toBe(roomName);
+  });
+
+  it("keeps a room's question after its library prompt is edited or deleted", async () => {
+    const accounts = createMemoryAccountStore();
+    const admin = await accounts.create({
+      username: "moderator",
+      email: "admin@example.com",
+      passwordHash: "unused",
+    });
+    if ("duplicates" in admin) throw new Error("Admin creation failed");
+    const session = await accounts.createSession(admin.account.id);
+    const prompts = createMemoryTopicPromptStore();
+    const publicLobbyState = createMemoryPublicLobbyStateStore();
+    const livekit = fakeLiveKit();
+    const app = await testApp(livekit.gateway, undefined, {
+      accounts,
+      prompts,
+      publicLobbyState,
+      adminEmails: ["admin@example.com"],
+    });
+    const joined = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/join",
+      payload: { intent: "spectator" },
+    });
+    expect(joined.statusCode).toBe(200);
+    const oldQuestion = joined.json().topicTitle;
+    expect(
+      (await publicLobbyState.find("dream-cheating"))?.currentPrompt?.title,
+    ).toBe(oldQuestion);
+    const cookies = { [SESSION_COOKIE]: session.token };
+    const changed = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/prompts/dream-cheating",
+      cookies,
+      payload: {
+        title: "A new library question?",
+        sides: ["A new affirmative", "A new opposing"],
+        category: "Philosophy",
+      },
+    });
+    expect(changed.statusCode).toBe(200);
+    expect(
+      (
+        await app.inject({ method: "GET", url: apiContract.prompts.path })
+      ).json(),
+    ).toContainEqual(
+      expect.objectContaining({ title: "A new library question?" }),
+    );
+    const removed = await app.inject({
+      method: "DELETE",
+      url: "/api/admin/prompts/dream-cheating",
+      cookies,
+    });
+    expect(removed.statusCode).toBe(200);
+    const topics = await app.inject({
+      method: "GET",
+      url: apiContract.topics.path,
+    });
+    expect(topics.json()).toContainEqual(
+      expect.objectContaining({ id: "dream-cheating", title: oldQuestion }),
+    );
+    const second = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/join",
+      payload: { intent: "spectator" },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().topicTitle).toBe(oldQuestion);
+    const closed = await app.inject({
+      method: "POST",
+      url: "/api/admin/lobbies/dream-cheating/close",
+      cookies,
+    });
+    expect(closed.statusCode).toBe(200);
+  });
+
   it("allows admins to close a lobby and notifies every participant", async () => {
     const accounts = createMemoryAccountStore();
     const createdAdmin = await accounts.create({

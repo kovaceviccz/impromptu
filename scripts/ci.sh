@@ -141,10 +141,10 @@ for attempt in 1 2; do
   fi
 done
 test "$(docker compose exec -T postgres psql -U impromptu -d migration_check \
-  -Atc "select count(*) from private_lobby where topic_id = id::text")" = 1
+  -Atc "select count(*) from private_lobby where topic_id = id::text")" = 2
 
 test "$(docker compose exec -T postgres psql -U impromptu -d migration_check \
-  -Atc "select count(*) from private_lobby where topic_id = id::text and creator_identity = 'd3000000-0000-4000-8000-000000000001'")" = 1
+  -Atc "select count(*) from private_lobby where topic_id = id::text and creator_identity = 'd3000000-0000-4000-8000-000000000001'")" = 2
 
 ci_stage='browser tests'
 if command -v cygpath >/dev/null 2>&1; then

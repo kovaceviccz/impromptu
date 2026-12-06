@@ -27,7 +27,7 @@ export const topicPromptSchema = z.strictObject({
     .string()
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
     .max(80),
-  title: z.string().trim().min(1).max(120),
+  title: z.string().trim().min(1).max(80),
   category: topicCategorySchema,
   sides: z.tuple([
     z.string().trim().min(1).max(120),
