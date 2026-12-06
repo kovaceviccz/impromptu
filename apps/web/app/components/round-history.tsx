@@ -1,3 +1,4 @@
+import { HistoryIcon } from "lucide-react";
 import type { CompletedRound } from "@impromptu/api/contracts";
 
 import { Alert, AlertDescription } from "./ui/alert";
@@ -20,10 +21,22 @@ export function RoundHistory({
   error: boolean;
   onRetry: () => void;
 }) {
+  const label = `Round history${rounds?.length ? ` (${rounds.length})` : ""}`;
   return (
     <Dialog>
-      <DialogTrigger render={<Button type="button" variant="secondary" />}>
-        Round history{rounds?.length ? ` (${rounds.length})` : ""}
+      <DialogTrigger
+        render={
+          <Button
+            className="size-12 sm:w-auto sm:px-3"
+            size="icon-lg"
+            title={label}
+            type="button"
+            variant="secondary"
+          />
+        }
+      >
+        <HistoryIcon aria-hidden="true" />
+        <span className="sr-only sm:not-sr-only">{label}</span>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>

@@ -67,6 +67,8 @@ gh api --method PUT "repos/$repository/environments/production" >/dev/null
 gh variable set AUTO_DEPLOY_ENABLED --repo "$repository" --body "$auto_deploy"
 gh variable set MAILBOX_ACCOUNT_IDS --repo "$repository" --env production \
   --body "${MAILBOX_ACCOUNT_IDS:-}"
+gh variable set ADMIN_EMAILS --repo "$repository" --env production \
+  --body "${ADMIN_EMAILS:-}"
 gh variable set APP_HOSTNAME --repo "$repository" --env production \
   --body "$APP_HOSTNAME"
 gh variable set LIVEKIT_HOSTNAME --repo "$repository" --env production \

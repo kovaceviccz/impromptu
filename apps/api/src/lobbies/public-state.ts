@@ -18,7 +18,6 @@ export type PublicLobbyState = {
 };
 
 export interface PublicLobbyStateStore {
-  list(): Promise<PublicLobbyState[]>;
   markEmpty(
     topicId: string,
     sessionId: string | null,
@@ -27,6 +26,8 @@ export interface PublicLobbyStateStore {
   reset(topicId: string, sessionId: string | null): Promise<boolean>;
   claimHost(topicId: string, identity: string): Promise<PublicLobbyState>;
   find(topicId: string): Promise<PublicLobbyState | undefined>;
+  list(): Promise<PublicLobbyState[]>;
+  delete(topicId: string): Promise<void>;
   updateHost(
     topicId: string,
     expectedIdentity: string,
@@ -65,9 +66,6 @@ export function createMemoryPublicLobbyStateStore(
   const states = new Map(initial.map((state) => [state.topicId, state]));
 
   return {
-    async list() {
-      return [...states.values()];
-    },
     async markEmpty(topicId, sessionId, since) {
       const current = states.get(topicId);
       if (
@@ -124,6 +122,12 @@ export function createMemoryPublicLobbyStateStore(
     },
     async find(topicId) {
       return states.get(topicId);
+    },
+    async list() {
+      return [...states.values()];
+    },
+    async delete(topicId) {
+      states.delete(topicId);
     },
     async updateHost(topicId, expectedIdentity, identity) {
       const current = states.get(topicId);

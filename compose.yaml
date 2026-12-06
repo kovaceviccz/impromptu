@@ -20,7 +20,8 @@ services:
       POSTGRES_USER: impromptu
       POSTGRES_PASSWORD: impromptu
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U impromptu -d impromptu"]
+      test:
+        ["CMD-SHELL", "psql -U impromptu -d impromptu -c 'SELECT 1' >/dev/null"]
       interval: 2s
       timeout: 2s
       retries: 15
@@ -55,8 +56,9 @@ services:
       MAILPIT_URL: http://mailpit:8025
       PUBLIC_ORIGIN: http://localhost:5173
       MAILBOX_ACCOUNT_IDS: ${MAILBOX_ACCOUNT_IDS:-d3000000-0000-4000-8000-000000000001}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
       DATABASE_URL: postgresql://impromptu:impromptu@postgres:5432/impromptu
-      DEV_DATABASE_RESET: "true"
+      DEV_DATABASE_RESET: ${DEV_DATABASE_RESET:-true}
       NODE_ENV: development
       LIVEKIT_API_KEY: devkey
       LIVEKIT_API_SECRET: local-development-secret-at-least-32-chars

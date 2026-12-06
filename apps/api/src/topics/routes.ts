@@ -30,7 +30,7 @@ import type {
   PublicLobbyStateStore,
 } from "../lobbies/public-state.js";
 import type { ChatPolicy } from "../chat/policy.js";
-import { findTopic, topics } from "./data.js";
+import { topics, findTopic } from "./data.js";
 import {
   createRoleAllocator,
   type DebateRole,
@@ -49,6 +49,7 @@ import type { Avatar } from "../accounts/avatar.js";
 import type { AccountStore } from "../accounts/store.js";
 import { SESSION_COOKIE } from "../accounts/routes.js";
 import type { DebateResultStore } from "../statistics/store.js";
+import { generatePromptId, type TopicPromptStore } from "./prompt-store.js";
 
 export type TopicRoutesOptions = {
   invitationSecret?: string;
@@ -62,6 +63,8 @@ export type TopicRoutesOptions = {
   livekitPublicUrl: string;
   tokenTtlSeconds: number;
   chatPolicy: ChatPolicy;
+  prompts: TopicPromptStore;
+  adminEmails?: string[];
 };
 
 const CHAT_DATA_TOPIC = "impromptu.chat";
@@ -116,6 +119,123 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   // ledger for the most recent messages; never trust ownership from the client.
   const messages = new Map<string, { roomName: string; value: ChatMessage }>();
   const mutations = new Set<string>();
+  const adminEmails = new Set(
+    options.adminEmails?.map((email) => email.trim().toLowerCase()),
+  );
+  async function requireAdmin(request: FastifyRequest) {
+    const token = request.cookies[SESSION_COOKIE];
+    const account = token
+      ? await options.accounts.findSessionAccount(token)
+      : undefined;
+    return account && adminEmails.has(account.email.toLowerCase());
+  }
+  app.get(
+    topicContracts.prompts.path,
+    { schema: { response: { 200: topicContracts.prompts.response } } },
+    () => options.prompts.list(),
+  );
+  app.post(
+    topicContracts.createPrompt.path,
+    {
+      schema: {
+        body: topicContracts.createPrompt.body,
+        response: {
+          200: topicContracts.createPrompt.response,
+          401: topicContracts.createPrompt.errors[401],
+          403: topicContracts.createPrompt.errors[403],
+        },
+      },
+    },
+    async (request, reply) => {
+      const token = request.cookies[SESSION_COOKIE];
+      const account = token
+        ? await options.accounts.findSessionAccount(token)
+        : undefined;
+      if (!account)
+        return reply.code(401).send({ message: "Log in to continue." });
+      if (!adminEmails.has(account.email.toLowerCase()))
+        return reply
+          .code(403)
+          .send({ message: "Administrator access required." });
+      const existingIds = new Set(
+        (await options.prompts.list()).map((prompt) => prompt.id),
+      );
+      let id = generatePromptId(request.body.title, existingIds);
+      let prompt = await options.prompts.create({ ...request.body, id });
+      while (!prompt) {
+        existingIds.add(id);
+        id = generatePromptId(request.body.title, existingIds);
+        prompt = await options.prompts.create({ ...request.body, id });
+      }
+      publishPublicChange();
+      return prompt;
+    },
+  );
+  app.patch(
+    topicContracts.updatePrompt.path,
+    {
+      schema: {
+        params: topicContracts.updatePrompt.params,
+        body: topicContracts.updatePrompt.body,
+        response: {
+          200: topicContracts.updatePrompt.response,
+          401: topicContracts.updatePrompt.errors[401],
+          403: topicContracts.updatePrompt.errors[403],
+          404: topicContracts.updatePrompt.errors[404],
+        },
+      },
+    },
+    async (request, reply) => {
+      const token = request.cookies[SESSION_COOKIE];
+      const account = token
+        ? await options.accounts.findSessionAccount(token)
+        : undefined;
+      if (!account)
+        return reply.code(401).send({ message: "Log in to continue." });
+      if (!adminEmails.has(account.email.toLowerCase()))
+        return reply
+          .code(403)
+          .send({ message: "Administrator access required." });
+      const prompt = await options.prompts.update(
+        request.params.promptId,
+        request.body,
+      );
+      if (!prompt)
+        return reply.code(404).send({ message: "Prompt not found." });
+      publishPublicChange();
+      return prompt;
+    },
+  );
+  app.delete(
+    topicContracts.deletePrompt.path,
+    {
+      schema: {
+        params: topicContracts.deletePrompt.params,
+        response: {
+          200: topicContracts.deletePrompt.response,
+          401: topicContracts.deletePrompt.errors[401],
+          403: topicContracts.deletePrompt.errors[403],
+          404: topicContracts.deletePrompt.errors[404],
+        },
+      },
+    },
+    async (request, reply) => {
+      const token = request.cookies[SESSION_COOKIE];
+      const account = token
+        ? await options.accounts.findSessionAccount(token)
+        : undefined;
+      if (!account)
+        return reply.code(401).send({ message: "Log in to continue." });
+      if (!adminEmails.has(account.email.toLowerCase()))
+        return reply
+          .code(403)
+          .send({ message: "Administrator access required." });
+      if (!(await options.prompts.delete(request.params.promptId)))
+        return reply.code(404).send({ message: "Prompt not found." });
+      publishPublicChange();
+      return { status: "ok" as const };
+    },
+  );
   const allocation = createRoleAllocator(
     options.livekit,
     options.tokenTtlSeconds,
@@ -123,6 +243,9 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   );
   const publicSessions = createPublicRoomSessions({
     state: options.publicLobbyState,
+    isReusable: async (id) =>
+      Boolean(await options.prompts.find(id)) ||
+      Boolean(await options.publicLobbyState.find(id)),
     results: options.debateResults,
     livekit: options.livekit,
     onChange: publishPublicChange,
@@ -242,6 +365,131 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       return { url, sent: Boolean(email) };
     },
   );
+  app.get(
+    topicContracts.adminLobbies.path,
+    {
+      schema: {
+        response: {
+          200: topicContracts.adminLobbies.response,
+          401: topicContracts.adminLobbies.errors[401],
+          403: topicContracts.adminLobbies.errors[403],
+        },
+      },
+    },
+    async (request, reply) => {
+      const token = request.cookies[SESSION_COOKIE];
+      if (!(await requireAdmin(request)))
+        return reply.code(token ? 403 : 401).send({
+          message: token
+            ? "Administrator access required."
+            : "Log in to continue.",
+        });
+      const privateLobbies = await options.privateLobbies.listAll();
+      const adminLobbies = await Promise.all(
+        privateLobbies
+          .filter((lobby) => !lobby.expiresAt || lobby.expiresAt > new Date())
+          .map(async (lobby) => ({
+            id: lobby.id,
+            title: lobby.name ?? lobby.topicId,
+            visibility: lobby.visibility ?? "private",
+            state: lobby.state,
+            participantCount: (
+              await options.livekit.listParticipants(`debate-${lobby.id}`)
+            ).length,
+          })),
+      );
+      const prompts = new Map(
+        (await options.prompts.list()).map((prompt) => [prompt.id, prompt]),
+      );
+      const publicLobbies = await Promise.all(
+        (await options.publicLobbyState.list()).map(async (lobby) => ({
+          id: lobby.topicId,
+          title:
+            lobby.currentPrompt?.title ??
+            prompts.get(lobby.topicId)?.title ??
+            lobby.topicId,
+          visibility: "public" as const,
+          state: lobby.state,
+          participantCount: (
+            await options.livekit.listParticipants(
+              await publicSessions.roomName(lobby.topicId),
+            )
+          ).length,
+        })),
+      );
+      return [...adminLobbies, ...publicLobbies].filter(
+        (lobby) => lobby.participantCount > 0,
+      );
+    },
+  );
+  app.post(
+    topicContracts.closeAdminLobby.path,
+    {
+      schema: {
+        params: topicContracts.closeAdminLobby.params,
+        response: {
+          200: topicContracts.closeAdminLobby.response,
+          401: topicContracts.closeAdminLobby.errors[401],
+          403: topicContracts.closeAdminLobby.errors[403],
+          404: topicContracts.closeAdminLobby.errors[404],
+          503: topicContracts.closeAdminLobby.errors[503],
+        },
+      },
+    },
+    async (request, reply) =>
+      publicSessions.run(request.params.lobbyId, async () => {
+        const token = request.cookies[SESSION_COOKIE];
+        if (!(await requireAdmin(request)))
+          return reply.code(token ? 403 : 401).send({
+            message: token
+              ? "Administrator access required."
+              : "Log in to continue.",
+          });
+        const lobbyId = request.params.lobbyId;
+        const privateLobby = await findLobby(lobbyId);
+        const publicLobby = privateLobby
+          ? undefined
+          : await options.publicLobbyState.find(lobbyId);
+        if (!privateLobby && !publicLobby)
+          return reply.code(404).send({ message: "Lobby not found." });
+
+        const roomName = await publicSessions.roomName(lobbyId);
+        const participants = await options.livekit.listParticipants(roomName);
+        if (participants.length > 0) {
+          try {
+            await options.livekit.broadcastData(
+              roomName,
+              new TextEncoder().encode(
+                JSON.stringify({ type: "lobby-closed" }),
+              ),
+              "impromptu.lobby",
+            );
+          } catch (error) {
+            request.log.error(
+              { err: error, lobbyId },
+              "Could not notify lobby",
+            );
+            return reply
+              .code(503)
+              .send({ message: "The lobby could not be closed. Try again." });
+          }
+        }
+        await Promise.all(
+          participants.map(async ({ identity }) => {
+            await allocation.leave(lobbyId, identity);
+            await options.livekit.removeParticipant(roomName, identity);
+          }),
+        );
+        if (privateLobby) {
+          await options.privateLobbies.delete(lobbyId);
+          if (privateLobby.visibility === "public") publishPublicChange();
+        } else {
+          await publicSessions.close(lobbyId);
+          publishPublicChange();
+        }
+        return { status: "ok" as const };
+      }),
+  );
   app.post(
     topicContracts.invitationPreview.path,
     {
@@ -324,16 +572,16 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     const refresh = reopen
       ? refreshPublicTopic
       : async (topic: ResolvedTopic) => topic;
-    const starter = findTopic(id);
-    if (starter) {
-      const state = await options.publicLobbyState.find(id);
+    const starter = await options.prompts.find(id);
+    const state = await options.publicLobbyState.find(id);
+    const prompt = state?.currentPrompt ?? starter;
+    if (prompt) {
       return refresh({
-        id: starter.id,
-        title: starter.title,
-        sides: [starter.sides[0], starter.sides[1]],
-        category: starter.category,
-        tags: starter.tags,
-        ...state?.currentPrompt,
+        id,
+        title: prompt.title,
+        sides: [prompt.sides[0], prompt.sides[1]],
+        category: prompt.category,
+        tags: topics.find((topic) => topic.id === id)?.tags,
       });
     }
     const record = await findLobby(id);
@@ -415,9 +663,19 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       : topic;
   }
   async function publicTopics(): Promise<ResolvedTopic[]> {
+    const startedPrompts = await options.publicLobbyState.list();
+    const order = new Map<string, number>(
+      topics.map((topic, index) => [topic.id, index]),
+    );
+    startedPrompts.sort(
+      (a, b) =>
+        (order.get(a.topicId) ?? topics.length) -
+          (order.get(b.topicId) ?? topics.length) ||
+        a.topicId.localeCompare(b.topicId),
+    );
     const created = await options.privateLobbies.listPublic();
     const resolved = await Promise.all([
-      ...topics.map((topic) => resolveTopic(topic.id)),
+      ...startedPrompts.map((lobby) => resolveTopic(lobby.topicId)),
       ...created
         .filter((record) => record.topicId === record.id)
         .map((record) => resolveTopic(record.id)),
@@ -514,7 +772,6 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     return publicSessions.run(lobbyId, async () => {
       if (
         publicLobby &&
-        findTopic(lobbyId) &&
         !(
           await options.livekit.listParticipants(
             await publicSessions.roomName(lobbyId),
@@ -603,7 +860,6 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     return publicSessions.run(lobbyId, async () => {
       if (
         publicLobby &&
-        findTopic(lobbyId) &&
         !(
           await options.livekit.listParticipants(
             await publicSessions.roomName(lobbyId),
@@ -1618,12 +1874,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       const { identity, avatar } = await newParticipant(request);
       const { name, sides, category, tags, visibility, displayName, intent } =
         request.body;
-      if (
-        topics.some(
-          (topic) => topic.title.toLowerCase() === name.toLowerCase(),
-        ) ||
-        (await options.privateLobbies.hasCreatedName(name))
-      ) {
+      if (await options.privateLobbies.hasCreatedName(name)) {
         return reply.code(409).send({ message: "This topic already exists." });
       }
       let lobby;
@@ -1827,6 +2078,18 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
                 topic.id,
                 participantIdentity,
               );
+              if (!publicLobby.currentPrompt && publicLobby.hostIdentity) {
+                await options.publicLobbyState.updatePrompt(
+                  topic.id,
+                  publicLobby.roundId ?? null,
+                  publicLobby.hostIdentity,
+                  {
+                    title: topic.title,
+                    sides: topic.sides,
+                    category: topic.category ?? "Miscellaneous",
+                  },
+                );
+              }
               state = publicLobby.state;
               hostIdentity = publicLobby.hostIdentity;
               sessionId = publicLobby.sessionId ?? undefined;

@@ -83,9 +83,24 @@ export function createPostgresAccountStore(orm: MikroORM): AccountStore {
       const key = identifier.toLowerCase();
       const entity = await orm.em.fork().findOne(AccountEntity, {
         $or: [{ usernameKey: key }, { email: key }],
+        disabledAt: null,
       });
       return entity
         ? { account: toAccount(entity), passwordHash: entity.passwordHash }
+        : undefined;
+    },
+
+    async findLoginCredentials(identifier) {
+      const key = identifier.toLowerCase();
+      const entity = await orm.em.fork().findOne(AccountEntity, {
+        $or: [{ usernameKey: key }, { email: key }],
+      });
+      return entity
+        ? {
+            account: toAccount(entity),
+            passwordHash: entity.passwordHash,
+            disabled: entity.disabledAt !== null,
+          }
         : undefined;
     },
 
@@ -161,6 +176,48 @@ export function createPostgresAccountStore(orm: MikroORM): AccountStore {
       );
     },
 
+    async listForAdmin() {
+      const entities = await orm.em
+        .fork()
+        .find(AccountEntity, {}, { orderBy: { createdAt: "DESC" } });
+      return entities.map((entity) => ({
+        account: toAccount(entity),
+        disabled: entity.disabledAt !== null,
+      }));
+    },
+    async disable(accountId) {
+      return orm.em.fork().transactional(async (em) => {
+        const updated = await em.nativeUpdate(
+          AccountEntity,
+          { id: accountId, disabledAt: null },
+          { disabledAt: new Date() },
+        );
+        if (updated === 0) {
+          return (
+            (await em.count(AccountEntity, {
+              id: accountId,
+              disabledAt: { $ne: null },
+            })) > 0
+          );
+        }
+        await em.nativeDelete(AccountSessionEntity, { account: accountId });
+        return true;
+      });
+    },
+    async enable(accountId) {
+      return orm.em.fork().transactional(async (em) => {
+        const updated = await em.nativeUpdate(
+          AccountEntity,
+          { id: accountId, disabledAt: { $ne: null } },
+          { disabledAt: null },
+        );
+        if (updated === 0) {
+          return (await em.count(AccountEntity, { id: accountId })) > 0;
+        }
+        return true;
+      });
+    },
+
     async createSession(accountId) {
       const em = orm.em.fork();
       const { token, tokenHash, expiresAt } = issueSessionToken();
@@ -182,6 +239,7 @@ export function createPostgresAccountStore(orm: MikroORM): AccountStore {
         {
           tokenHash: hashSessionToken(token),
           expiresAt: { $gt: new Date() },
+          account: { disabledAt: null },
         },
         { populate: ["account"] },
       );

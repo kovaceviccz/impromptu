@@ -12,6 +12,7 @@ export class AccountEntity {
   resetExpiresAt!: Date | null;
   avatarIcon!: string | null;
   avatarColor!: string | null;
+  disabledAt!: Date | null;
   createdAt!: Date;
 }
 
@@ -47,6 +48,11 @@ export const AccountSchema = new EntitySchema<AccountEntity>({
       type: Date,
       nullable: true,
       fieldName: "reset_expires_at",
+    },
+    disabledAt: {
+      type: Date,
+      nullable: true,
+      fieldName: "disabled_at",
     },
     passwordHash: {
       type: "string",

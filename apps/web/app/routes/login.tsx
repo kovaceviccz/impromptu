@@ -39,12 +39,14 @@ export async function clientAction({
   }
 
   try {
-    await login(input.data);
+    const { account } = await login(input.data);
+    return redirect(
+      safeRedirect(redirectTo ?? (account.isAdmin ? "/admin/reports" : null)),
+    );
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     return { fieldErrors: error.fieldErrors, message: error.message };
   }
-  return redirect(safeRedirect(redirectTo ?? null));
 }
 
 export default function Login() {

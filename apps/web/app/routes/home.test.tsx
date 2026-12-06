@@ -8,6 +8,7 @@ import type {
   LobbyCreateInput,
   PrivateLobbyPreview,
   SideUnavailableError,
+  TopicPrompt,
   TopicStatus,
 } from "@impromptu/api/contracts";
 import {
@@ -20,15 +21,19 @@ import {
   within,
 } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   createLobbyMock,
   joinTopicByCodeMock,
   lookupPrivateLobbyMock,
   getTopicsMock,
+  getPromptsMock,
+  submitReportMock,
 } = vi.hoisted(() => ({
   getTopicsMock: vi.fn<() => Promise<TopicStatus[]>>(),
+  getPromptsMock: vi.fn<() => Promise<TopicPrompt[]>>(),
+  submitReportMock: vi.fn<typeof import("../api").submitReport>(),
   createLobbyMock: vi.fn<(input: LobbyCreateInput) => Promise<JoinResult>>(),
   joinTopicByCodeMock:
     vi.fn<
@@ -41,6 +46,8 @@ const {
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   getTopics: getTopicsMock,
+  getPrompts: getPromptsMock,
+  submitReport: submitReportMock,
   createLobby: createLobbyMock,
   joinTopicByCode: joinTopicByCodeMock,
   lookupPrivateLobby: lookupPrivateLobbyMock,
@@ -48,10 +55,26 @@ vi.mock("../api", async (importOriginal) => ({
 
 import Home, { MEDIA_PERMISSION_MESSAGE, TopicList } from "./home";
 
+beforeEach(() => {
+  submitReportMock.mockResolvedValue({
+    id: "5b122360-7845-40fb-8d01-782daefc7337",
+    targetType: "lobby",
+    targetId: "dream-cheating",
+    targetName: "Should dreams influence our decisions?",
+    reason: "Spam",
+    details: "",
+    reporterId: null,
+    createdAt: "2026-09-01T12:00:00.000Z",
+    archivedAt: null,
+  });
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   getTopicsMock.mockReset();
+  getPromptsMock.mockReset();
+  submitReportMock.mockReset();
 });
 
 it("coalesces change events while a slow topic refresh is in flight", async () => {
@@ -74,6 +97,7 @@ it("coalesces change events while a slow topic refresh is in flight", async () =
     resolveSecond = resolve;
   });
   getTopicsMock.mockReturnValueOnce(first).mockReturnValueOnce(second);
+  getPromptsMock.mockResolvedValue([]);
   const router = createMemoryRouter([
     {
       path: "/",
@@ -85,8 +109,7 @@ it("coalesces change events while a slow topic refresh is in flight", async () =
   await screen.findByRole("heading", {
     name: "Choose a topic and side to debate",
   });
-  // The heading can appear before the effect that subscribes has run.
-  await waitFor(() => expect(EventSource).toHaveBeenCalledOnce());
+  await waitFor(() => expect(source.onopen).toEqual(expect.any(Function)));
   act(() => {
     for (let i = 0; i < 5; i++) source.dispatchEvent(new Event("changed"));
   });
@@ -158,6 +181,51 @@ describe("TopicList", () => {
       .getByText("Can you cheat in a dream?")
       .closest<HTMLDivElement>('[data-slot="card"]');
     expect(dreamTopic).not.toBeNull();
+
+    const reportLobbyButton = within(dreamTopic!).getByRole("button", {
+      name: "Report lobby: Can you cheat in a dream?",
+    });
+    expect(reportLobbyButton).toBeInTheDocument();
+    fireEvent.click(reportLobbyButton);
+    const reportDialog = screen.getByRole("dialog");
+    expect(within(reportDialog).getByText("Select a reason")).toBeVisible();
+    for (const reason of [
+      "Inappropriate prompt",
+      "Spam",
+      "Scam or fraud",
+      "Cheating",
+      "Harassment",
+      "Unsafe content",
+      "Impersonation",
+    ]) {
+      expect(
+        within(reportDialog).getByRole("radio", { name: reason }),
+      ).toBeInTheDocument();
+    }
+    fireEvent.click(within(reportDialog).getByRole("radio", { name: "Spam" }));
+    fireEvent.change(
+      within(reportDialog).getByRole("textbox", {
+        name: "Additional details (optional)",
+      }),
+      { target: { value: "The prompt appears to be fraudulent." } },
+    );
+    fireEvent.click(
+      within(reportDialog).getByRole("button", { name: "Submit report" }),
+    );
+    expect(
+      await within(reportDialog).findByText(
+        "Thank you, your report has been submitted.",
+      ),
+    ).toBeVisible();
+    expect(submitReportMock).toHaveBeenCalledWith({
+      targetType: "lobby",
+      targetId: "dream-cheating",
+      targetName: "Can you cheat in a dream?",
+      reason: "Spam",
+      details: "The prompt appears to be fraudulent.",
+    });
+    fireEvent.click(within(reportDialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     expect(within(dreamTopic!).getByText("One side open")).toBeVisible();
     expect(within(dreamTopic!).getByLabelText("Lobby tags")).toHaveTextContent(
@@ -380,9 +448,16 @@ describe("TopicList", () => {
     const memberNav = await screen.findByRole("navigation", {
       name: "Account",
     });
+    fireEvent.click(
+      within(memberNav).getByRole("button", { name: "Ada Lovelace" }),
+    );
+    const profileMenu = screen.getByRole("menu", { name: "Ada Lovelace" });
     expect(
-      within(memberNav).getByRole("link", { name: "Ada Lovelace" }),
+      within(profileMenu).getByRole("menuitem", { name: "Settings" }),
     ).toHaveAttribute("href", "/account");
+    expect(
+      within(profileMenu).getByRole("menuitem", { name: "Log Out" }),
+    ).toBeInTheDocument();
     expect(
       within(memberNav).queryByRole("link", { name: "Log in" }),
     ).toBeNull();
@@ -430,6 +505,16 @@ describe("TopicList", () => {
     render(<RouterProvider router={router} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Create debate" }));
+    expect(screen.getByRole("tab", { name: "Create" })).toHaveClass(
+      "bg-primary",
+      "text-primary-foreground",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Join" }));
+    expect(screen.getByRole("tab", { name: "Join" })).toHaveClass(
+      "bg-primary",
+      "text-primary-foreground",
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "Create" }));
     expect(screen.getByLabelText("Topic question")).toBeDisabled();
     expect(screen.getByLabelText("Affirmative position")).toBeDisabled();
     expect(screen.getByLabelText("Opposing position")).toBeDisabled();
@@ -500,11 +585,25 @@ describe("TopicList", () => {
     ).not.toBeChecked();
     expect(
       screen.getByRole("button", { name: "Create and join" }),
+    ).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Visibility"), {
+      target: { value: "private" },
+    });
+    expect(
+      screen.getByRole("button", { name: "Create and join" }),
     ).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Creator display name"), {
       target: { value: "Sam" },
     });
     fireEvent.click(screen.getByText("Tags · Optional"));
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Beginner-friendly" })
+        .closest("label"),
+    ).toHaveClass("bg-emerald-50");
+    expect(
+      screen.getByRole("checkbox", { name: "Competitive" }).closest("label"),
+    ).toHaveClass("bg-red-50");
     fireEvent.click(screen.getByRole("checkbox", { name: "Casual" }));
     fireEvent.click(
       screen.getByRole("checkbox", { name: "Beginner-friendly" }),

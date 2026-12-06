@@ -75,7 +75,7 @@ test("creating a public topic creates its only lobby and closing it removes the 
     await page.getByRole("button", { name: "Close lobby" }).click();
     await expect(page).toHaveURL(/\/$/);
     await expect(viewer.getByText("The lobby was closed")).toBeVisible();
-    await viewer.getByRole("button", { name: "Go to home" }).click();
+    await expect(viewer).toHaveURL(/\/$/);
     await expect(viewer.getByText(title)).toHaveCount(0);
   } finally {
     await viewerContext.close();

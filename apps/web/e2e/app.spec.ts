@@ -162,6 +162,7 @@ test("spectators can vote during voting and chat while debaters have a read-only
   await page.getByRole("button", { name: "Create debate" }).click();
   await page.getByText("Write your own", { exact: true }).click();
   await page.getByText("Miscellaneous", { exact: true }).click();
+  await page.getByLabel("Visibility").selectOption("private");
   await page
     .getByLabel("Topic question")
     .fill(`Voting acceptance ${Date.now()}`);
@@ -392,16 +393,18 @@ test("manages an account across registration, login, editing, and deletion", asy
 
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(page.getByRole("link", { name: username })).toBeVisible();
+  const accountMenu = page.getByRole("button", { name: username });
+  await expect(accountMenu).toBeVisible();
 
-  await page.getByRole("link", { name: username }).click();
+  await accountMenu.click();
+  await page.getByRole("menuitem", { name: "Settings" }).click();
   await page.getByLabel("Display name").fill(`${username}_display`);
   await page.getByLabel("Username").fill(`${username}_edited`);
   await page.getByLabel("Email").fill(`${username}_edited@example.com`);
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Profile updated.")).toBeVisible();
   await expect(
-    page.getByRole("link", { name: `${username}_display` }),
+    page.getByRole("button", { name: `${username}_display` }),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Delete account" }).click();
@@ -486,4 +489,46 @@ test("keeps topic browsing, tags, filters, and code entry available on mobile", 
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
+});
+
+test("account navigation remains reachable with a long name at narrow widths", async ({
+  page,
+}) => {
+  const displayName = "A participant with a long display name";
+  await page.route(`**${apiContract.session.path}`, (route) =>
+    route.fulfill({
+      json: {
+        account: {
+          id: "d3000000-0000-4000-8000-000000000001",
+          username: "mobile_demo",
+          displayName,
+          email: "mobile@example.test",
+          avatar: null,
+          createdAt: "2026-12-06T00:00:00.000Z",
+        },
+      },
+    }),
+  );
+  await page.goto("/");
+  const navigation = page.getByRole("navigation", {
+    name: "Account",
+    exact: true,
+  });
+  const controls = [
+    navigation.getByRole("button", { name: "Preparation", exact: true }),
+    navigation.getByRole("button", { name: /Switch to .* mode/ }),
+    navigation.getByRole("button", { name: displayName, exact: true }),
+  ];
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const control of controls) {
+      await expect(control).toBeVisible();
+      await expect
+        .poll(async () => {
+          const box = await control.boundingBox();
+          return Boolean(box && box.x >= 0 && box.x + box.width <= width);
+        })
+        .toBe(true);
+    }
+  }
 });

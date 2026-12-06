@@ -26,6 +26,7 @@ export type AccountRoutesOptions = {
   mail?: MailDelivery;
   publicOrigin?: string;
   mailboxAccountIds?: string[];
+  adminEmails?: string[];
   secureCookies: boolean;
 };
 
@@ -40,8 +41,18 @@ export const accountRoutes: FastifyPluginAsyncZod<
     mail,
     publicOrigin,
     mailboxAccountIds,
+    adminEmails,
   },
 ) => {
+  const adminEmailSet = new Set(
+    adminEmails?.map((email) => email.trim().toLowerCase()).filter(Boolean),
+  );
+  function withAdminAccess<T extends { email: string }>(account: T) {
+    return adminEmailSet.has(account.email.toLowerCase())
+      ? { ...account, isAdmin: true as const }
+      : account;
+  }
+
   // Compared against when no account matches, so a missing account and a
   // wrong password take similar time.
   const unmatchedPasswordHash = hashPassword("unmatched-account-password");
@@ -51,9 +62,11 @@ export const accountRoutes: FastifyPluginAsyncZod<
     const account = token
       ? await accounts.findSessionAccount(token)
       : undefined;
-    return account && mailboxAccountIds?.includes(account.id)
+    if (!account) return undefined;
+    const withMailboxAccess = mailboxAccountIds?.includes(account.id)
       ? { ...account, mailboxAccess: true as const }
       : account;
+    return withAdminAccess(withMailboxAccess);
   }
 
   async function startSession(reply: FastifyReply, accountId: string) {
@@ -166,6 +179,14 @@ export const accountRoutes: FastifyPluginAsyncZod<
     },
     async (request, reply) => {
       const { email, password, username } = request.body;
+      if (adminEmailSet.has(email.toLowerCase())) {
+        return reply.code(409).send({
+          message: "This email address is reserved for an administrator.",
+          fieldErrors: {
+            email: "This email address is reserved. Contact the site operator.",
+          },
+        });
+      }
       const result = await accounts.create({
         email,
         passwordHash: await hashPassword(password),
@@ -182,7 +203,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
       }
 
       await startSession(reply, result.account.id);
-      return reply.code(201).send({ account: result.account });
+      return reply.code(201).send({ account: withAdminAccess(result.account) });
     },
   );
 
@@ -195,11 +216,12 @@ export const accountRoutes: FastifyPluginAsyncZod<
           200: accountContracts.login.response,
           400: accountContracts.login.errors[400],
           401: accountContracts.login.errors[401],
+          403: accountContracts.login.errors[403],
         },
       },
     },
     async (request, reply) => {
-      const credentials = await accounts.findCredentials(
+      const credentials = await accounts.findLoginCredentials(
         request.body.identifier,
       );
       const passwordMatches = await verifyPassword(
@@ -212,9 +234,14 @@ export const accountRoutes: FastifyPluginAsyncZod<
           message: "Incorrect username, email, or password.",
         });
       }
+      if (credentials.disabled) {
+        return reply
+          .code(403)
+          .send({ message: "This account has been disabled." });
+      }
 
       await startSession(reply, credentials.account.id);
-      return { account: credentials.account };
+      return { account: withAdminAccess(credentials.account) };
     },
   );
 
@@ -292,6 +319,17 @@ export const accountRoutes: FastifyPluginAsyncZod<
         return reply.code(401).send({ message: "Log in to continue." });
       }
 
+      if (
+        request.body.email.toLowerCase() !== account.email.toLowerCase() &&
+        adminEmailSet.has(request.body.email.toLowerCase())
+      ) {
+        return reply.code(409).send({
+          message: "This email address is reserved for an administrator.",
+          fieldErrors: {
+            email: "This email address is reserved. Contact the site operator.",
+          },
+        });
+      }
       const result = await accounts.update(account.id, request.body);
       if (!result) {
         reply.clearCookie(SESSION_COOKIE, { path: "/" });
@@ -305,7 +343,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
           ),
         });
       }
-      return result;
+      return { account: withAdminAccess(result.account) };
     },
   );
 
@@ -331,7 +369,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
         reply.clearCookie(SESSION_COOKIE, { path: "/" });
         return reply.code(401).send({ message: "Log in to continue." });
       }
-      return result;
+      return { account: withAdminAccess(result.account) };
     },
   );
 
@@ -353,6 +391,95 @@ export const accountRoutes: FastifyPluginAsyncZod<
 
       await accounts.delete(account.id);
       reply.clearCookie(SESSION_COOKIE, { path: "/" });
+      return { status: "ok" as const };
+    },
+  );
+
+  app.get(
+    accountContracts.adminAccounts.path,
+    {
+      schema: {
+        response: {
+          200: accountContracts.adminAccounts.response,
+          401: accountContracts.adminAccounts.errors[401],
+          403: accountContracts.adminAccounts.errors[403],
+        },
+      },
+    },
+    async (request, reply) => {
+      const account = await currentAccount(request);
+      if (!account)
+        return reply.code(request.cookies[SESSION_COOKIE] ? 403 : 401).send({
+          message: request.cookies[SESSION_COOKIE]
+            ? "Administrator access required."
+            : "Log in to continue.",
+        });
+      if (!account.isAdmin)
+        return reply
+          .code(403)
+          .send({ message: "Administrator access required." });
+      return accounts.listForAdmin();
+    },
+  );
+
+  app.post(
+    accountContracts.disableAccount.path,
+    {
+      schema: {
+        params: accountContracts.disableAccount.params,
+        response: {
+          200: accountContracts.disableAccount.response,
+          401: accountContracts.disableAccount.errors[401],
+          403: accountContracts.disableAccount.errors[403],
+          404: accountContracts.disableAccount.errors[404],
+        },
+      },
+    },
+    async (request, reply) => {
+      const account = await currentAccount(request);
+      if (!account)
+        return reply.code(request.cookies[SESSION_COOKIE] ? 403 : 401).send({
+          message: request.cookies[SESSION_COOKIE]
+            ? "Administrator access required."
+            : "Log in to continue.",
+        });
+      if (!account.isAdmin)
+        return reply
+          .code(403)
+          .send({ message: "Administrator access required." });
+      if (!(await accounts.disable(request.params.accountId)))
+        return reply.code(404).send({ message: "Account not found." });
+      return { status: "ok" as const };
+    },
+  );
+
+  app.post(
+    accountContracts.enableAccount.path,
+    {
+      schema: {
+        params: accountContracts.enableAccount.params,
+        response: {
+          200: accountContracts.enableAccount.response,
+          401: accountContracts.enableAccount.errors[401],
+          403: accountContracts.enableAccount.errors[403],
+          404: accountContracts.enableAccount.errors[404],
+        },
+      },
+    },
+    async (request, reply) => {
+      const account = await currentAccount(request);
+      if (!account)
+        return reply.code(request.cookies[SESSION_COOKIE] ? 403 : 401).send({
+          message: request.cookies[SESSION_COOKIE]
+            ? "Administrator access required."
+            : "Log in to continue.",
+        });
+      if (!account.isAdmin)
+        return reply
+          .code(403)
+          .send({ message: "Administrator access required." });
+      if (!(await accounts.enable(request.params.accountId)))
+        return reply.code(404).send({ message: "Account not found." });
       return { status: "ok" as const };
     },
   );

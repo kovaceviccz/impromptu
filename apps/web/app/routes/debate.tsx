@@ -6,6 +6,10 @@ import { mutedListSchema, useLocalLibrary } from "~/lib/local-library";
 import { mergeChatMessage } from "~/lib/chat-messages";
 import { InvitationTools } from "~/components/invitation-tools";
 import {
+  LobbyReportDialog,
+  UserReportDialog,
+} from "~/components/report-dialog";
+import {
   AVATAR_ATTRIBUTE,
   PRODUCT,
   joinBodySchema,
@@ -54,6 +58,7 @@ import {
 } from "lucide-react";
 import {
   ConnectionState,
+  DisconnectReason,
   RoomEvent,
   Track,
   VideoPresets,
@@ -72,6 +77,7 @@ import {
   useActionData,
   useLocation,
   useNavigate,
+  useNavigation,
   useParams,
   redirect,
 } from "react-router";
@@ -569,6 +575,13 @@ function DebateVideos({
                   ) : null}
                 </figcaption>
               ) : null}
+              {participant ? (
+                <UserReportDialog
+                  reportButtonClassName="absolute top-3 right-3 z-20 text-white hover:bg-white/20 hover:text-white focus-visible:ring-white"
+                  userId={participant.identity}
+                  userName={label || (isOwnTile ? join.displayName : "Debater")}
+                />
+              ) : null}
               <div className="relative flex size-full items-center justify-center">
                 {!participant ? (
                   <p className="px-3 text-center text-sm text-neutral-300">
@@ -884,6 +897,11 @@ export function RoomChat({
                           <MessageHeader className="items-center gap-2">
                             <UserAvatar avatar={message.senderAvatar} />
                             <span className="truncate">{name}</span>
+                            <UserReportDialog
+                              reportButtonClassName="pointer-events-none opacity-0 transition-opacity group-hover/message:pointer-events-auto group-hover/message:opacity-100 group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100"
+                              userId={message.senderIdentity}
+                              userName={name}
+                            />
                             <time
                               className="shrink-0 font-normal"
                               dateTime={sentAt.toISOString()}
@@ -1080,7 +1098,7 @@ function ParticipantStatus({
   const connectedOnce = useRef(false);
   const unavailable = useRef(false);
   const refresh = useCallback(() => {
-    if (unavailable.current) return;
+    if (connection !== ConnectionState.Connected || unavailable.current) return;
     const currentRequest = ++requestId.current;
     void getRoomParticipants({ topicId, lobbyId, token }).then(
       (status) => {
@@ -1103,10 +1121,10 @@ function ParticipantStatus({
         );
       },
     );
-  }, [lobbyId, onPrivateLobbyNotFound, onStatus, token, topicId]);
+  }, [connection, lobbyId, onPrivateLobbyNotFound, onStatus, token, topicId]);
   useEffect(() => {
     if (connection === ConnectionState.Connected) connectedOnce.current = true;
-    if (!connectedOnce.current) return undefined;
+    if (connection !== ConnectionState.Connected) return undefined;
     refresh();
     const interval = setInterval(refresh, 2000);
     return () => {
@@ -2238,6 +2256,60 @@ function SessionRestorer({ join }: { join: JoinResult }) {
   return null;
 }
 
+function LobbyClosureListener({ join }: { join: JoinResult }) {
+  const room = useRoomContext();
+  const navigate = useNavigate();
+  const handled = useRef(false);
+  const handleData = useCallback(
+    (message: { payload: Uint8Array }) => {
+      if (handled.current) return;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(new TextDecoder().decode(message.payload));
+      } catch {
+        return;
+      }
+      if (
+        typeof payload !== "object" ||
+        payload === null ||
+        !("type" in payload) ||
+        payload.type !== "lobby-closed"
+      )
+        return;
+      handled.current = true;
+      forgetRoom(join.topicId);
+      void (async () => {
+        try {
+          await room.disconnect();
+        } catch {
+          // A forced room shutdown should still return the participant home.
+        }
+        await navigate("/", { replace: true, state: { lobbyClosed: true } });
+      })();
+    },
+    [join.topicId, navigate, room],
+  );
+  useEffect(() => {
+    function handleDisconnect(reason?: DisconnectReason) {
+      if (
+        reason !== DisconnectReason.PARTICIPANT_REMOVED &&
+        reason !== DisconnectReason.ROOM_DELETED
+      )
+        return;
+      if (handled.current) return;
+      handled.current = true;
+      forgetRoom(join.topicId);
+      void navigate("/", { replace: true, state: { lobbyClosed: true } });
+    }
+    room.on(RoomEvent.Disconnected, handleDisconnect);
+    return () => {
+      room.off(RoomEvent.Disconnected, handleDisconnect);
+    };
+  }, [join.topicId, navigate, room]);
+  useDataChannel("impromptu.lobby", handleData);
+  return null;
+}
+
 export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   const [join, setJoin] = useState(initialJoin);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -2351,7 +2423,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       forgetRoom(join.topicId);
       setLeaving(true);
       if (join.isCreator) {
-        void navigate("/", { replace: true });
+        void navigate("/", { replace: true, state: { lobbyClosed: true } });
       } else {
         setPrivateLobbyClosed(true);
       }
@@ -2590,6 +2662,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       >
         <MediaPermissionGuard failed={mediaPermissionFailed} join={join} />
         <SessionRestorer join={join} />
+        <LobbyClosureListener join={join} />
         <Dialog open={privateLobbyClosed}>
           <DialogContent showCloseButton={false}>
             <DialogHeader>
@@ -2633,6 +2706,14 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
             />
             <ThemeToggle className="size-12" />
             <InvitationTools join={join} />
+            <LobbyReportDialog
+              reportButtonClassName="size-12"
+              reportButtonSize="icon-lg"
+              reportButtonVariant="secondary"
+              reportIconClassName="size-5"
+              topicId={join.topicId}
+              topicTitle={join.topicTitle}
+            />
             {join.state === "WAITING" ? (
               <DevicePreview className="size-12" />
             ) : null}
@@ -2888,6 +2969,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
 }
 
 export default function Debate() {
+  const navigation = useNavigation();
   const actionResult = useActionData<typeof clientAction>();
   const { topicId } = useParams();
   const saved = topicId ? recalledRoom(topicId) : undefined;
@@ -2908,7 +2990,8 @@ export default function Debate() {
         incoming.sessionId === saved.sessionId))
       ? saved
       : incoming;
-  if (!result) return <Navigate to="/" replace />;
+  if (!result)
+    return navigation.state === "idle" ? <Navigate to="/" replace /> : null;
 
   if ("code" in result) return <Navigate to="/" replace />;
 

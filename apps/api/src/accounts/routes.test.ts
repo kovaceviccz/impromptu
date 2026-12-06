@@ -40,6 +40,7 @@ afterEach(async () => {
 async function testApp(
   accounts: AccountStore = createMemoryAccountStore(),
   debateResults: DebateResultStore = createMemoryDebateResultStore(),
+  adminEmails?: string[],
 ) {
   const app = await buildApp({
     accounts,
@@ -48,6 +49,7 @@ async function testApp(
     privateLobbies: createMemoryPrivateLobbyStore(),
     livekitPublicUrl: "ws://localhost:7880",
     tokenTtlSeconds: 60,
+    adminEmails,
   });
   apps.push(app);
   return app;
@@ -134,6 +136,36 @@ function register(
 }
 
 describe("registration", () => {
+  it("does not let registration or profile edits claim configured administrator addresses", async () => {
+    const app = await testApp(undefined, undefined, ["ADMIN@example.com"]);
+    const blocked = await register(app, {
+      ...registration,
+      email: "admin@example.com",
+    });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().fieldErrors.email).toContain("reserved");
+    const member = await register(app);
+    expect(member.statusCode).toBe(201);
+    const changed = await app.inject({
+      method: "PATCH",
+      url: apiContract.updateAccount.path,
+      cookies: sessionCookie(member),
+      payload: {
+        username: registration.username,
+        displayName: "Member",
+        email: "admin@example.com",
+      },
+    });
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().fieldErrors.email).toContain("reserved");
+    const current = await app.inject({
+      method: "GET",
+      url: apiContract.account.path,
+      cookies: sessionCookie(member),
+    });
+    expect(current.json().account.isAdmin).not.toBe(true);
+    expect(current.json().account.email).toBe("ada@example.com");
+  });
   it("creates an account, starts a session, and never stores the plain password", async () => {
     const accounts = createMemoryAccountStore();
     const app = await testApp(accounts);
@@ -255,6 +287,80 @@ describe("registration", () => {
 });
 
 describe("login", () => {
+  it("blocks disabled accounts and invalidates their existing sessions", async () => {
+    const accounts = createMemoryAccountStore();
+    const bootstrap = await testApp(accounts);
+    const admin = await register(bootstrap);
+    const app = await testApp(accounts, undefined, ["ada@example.com"]);
+    const member = await register(app, {
+      username: "member_account",
+      email: "member@example.com",
+      password: registration.password,
+    });
+    const memberAccount = apiContract.register.response.parse(
+      member.json(),
+    ).account;
+
+    const disabled = await app.inject({
+      method: "POST",
+      url: `/api/admin/accounts/${memberAccount.id}/disable`,
+      cookies: sessionCookie(admin),
+    });
+    expect(disabled.statusCode).toBe(200);
+    const disabledLogin = await app.inject({
+      method: "POST",
+      url: apiContract.login.path,
+      payload: {
+        identifier: "member_account",
+        password: registration.password,
+      },
+    });
+    expect(disabledLogin.statusCode).toBe(403);
+    expect(apiContract.login.errors[403].parse(disabledLogin.json())).toEqual({
+      message: "This account has been disabled.",
+    });
+    const wrongPassword = await app.inject({
+      method: "POST",
+      url: apiContract.login.path,
+      payload: {
+        identifier: "member_account",
+        password: "incorrect-password",
+      },
+    });
+    expect(wrongPassword.statusCode).toBe(401);
+    expect(apiContract.login.errors[401].parse(wrongPassword.json())).toEqual({
+      message: "Incorrect username, email, or password.",
+    });
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: apiContract.account.path,
+          cookies: sessionCookie(member),
+        })
+      ).statusCode,
+    ).toBe(401);
+
+    const enabled = await app.inject({
+      method: "POST",
+      url: `/api/admin/accounts/${memberAccount.id}/enable`,
+      cookies: sessionCookie(admin),
+    });
+    expect(enabled.statusCode).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: apiContract.login.path,
+          payload: {
+            identifier: "member_account",
+            password: registration.password,
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+
   it.each([
     ["username", "ada_lovelace"],
     ["email", "ADA@example.com"],

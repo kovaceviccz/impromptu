@@ -124,6 +124,9 @@ const {
     reactionCallback: undefined as
       | ((message: { payload: Uint8Array }) => void)
       | undefined,
+    lobbyCallback: undefined as
+      | ((message: { payload: Uint8Array }) => void)
+      | undefined,
   },
   getParticipants: vi.fn<typeof import("../api").getRoomParticipants>(),
   sendReaction: vi.fn<typeof import("../api").sendRoomReaction>(),
@@ -204,6 +207,7 @@ beforeEach(() => {
   roomState.readinessListeners.clear();
   localMedia.camera = true;
   localMedia.microphone = true;
+  roomState.lobbyCallback = undefined;
   localMedia.setCameraEnabled.mockResolvedValue();
   localMedia.setMicrophoneEnabled.mockResolvedValue();
   roomState.chatCallback = undefined;
@@ -245,8 +249,22 @@ vi.mock("../api", async (importOriginal) => ({
   submitVote: submitVoteRequest,
   getRoomParticipants: getParticipants,
   sendRoomChatMessage: sendChat,
+  getPrompts: vi.fn<typeof import("../api").getPrompts>().mockResolvedValue([]),
   updateRoomChatMessage: updateChat,
   sendRoomReaction: sendReaction,
+  submitReport: vi
+    .fn<typeof import("../api").submitReport>()
+    .mockResolvedValue({
+      id: "5b122360-7845-40fb-8d01-782daefc7337",
+      targetType: "user",
+      targetId: "user-id",
+      targetName: "Another guest",
+      reason: "Other",
+      details: "",
+      reporterId: null,
+      createdAt: "2026-09-01T12:00:00.000Z",
+      archivedAt: null,
+    }),
 }));
 
 vi.mock("@livekit/components-react", async () => {
@@ -308,6 +326,14 @@ vi.mock("@livekit/components-react", async () => {
           return () => {
             if (roomState.reactionCallback === onMessage) {
               roomState.reactionCallback = undefined;
+            }
+          };
+        }
+        if (topic === "impromptu.lobby") {
+          roomState.lobbyCallback = onMessage;
+          return () => {
+            if (roomState.lobbyCallback === onMessage) {
+              roomState.lobbyCallback = undefined;
             }
           };
         }
@@ -502,6 +528,30 @@ describe("DebateExperience", () => {
     );
 
     const room = screen.getByTestId("livekit-room");
+    const inviteButton = screen.getByRole("button", { name: "Invite people" });
+    const reportButton = screen.getByRole("button", {
+      name: "Report lobby: Can you cheat in a dream?",
+    });
+    const settingsButton = screen.getByRole("button", {
+      name: "Camera and microphone settings",
+    });
+    expect(reportButton).toHaveClass("size-12", "bg-secondary");
+    expect(reportButton.querySelector("svg")).toHaveClass("size-5");
+    expect(
+      inviteButton.compareDocumentPosition(reportButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      reportButton.compareDocumentPosition(settingsButton) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(reportButton);
+    const reportDialog = screen.getByRole("dialog");
+    expect(within(reportDialog).getByText("Select a reason")).toBeVisible();
+    fireEvent.click(
+      within(reportDialog).getByRole("button", { name: "Cancel" }),
+    );
+
     const voteTab = screen.getByRole("tab", { name: "Vote" });
     const participantsTab = screen.getByRole("tab", {
       name: /Participants/,
@@ -533,9 +583,58 @@ describe("DebateExperience", () => {
     expect(within(firstSide!).getByText("Debater guest")).toHaveClass(
       "bg-emerald-50/80",
     );
+    expect(
+      within(firstSide!).getByRole("button", {
+        name: "Report user: Debater guest",
+      }),
+    ).toBeInTheDocument();
     expect(within(firstSide!).getByTestId("video-track")).toBeVisible();
     fireEvent.click(voteTab);
     expect(screen.getByText(/Hello room/)).toBeVisible();
+    const reportChatUser = screen.getByRole("button", {
+      name: "Report user: Another guest",
+    });
+    expect(reportChatUser).toHaveClass("opacity-0");
+    expect(reportChatUser).toHaveClass("group-hover/message:opacity-100");
+    fireEvent.click(reportChatUser);
+    const userReportDialog = screen.getByRole("dialog");
+    expect(
+      within(userReportDialog).getByRole("heading", { name: "Report user" }),
+    ).toBeVisible();
+    for (const reason of [
+      "Hate speech",
+      "Harassment",
+      "Inappropriate username",
+      "Spam",
+      "Cheating",
+      "Griefing or AFK",
+      "Impersonation",
+      "Other",
+    ]) {
+      expect(
+        within(userReportDialog).getByRole("radio", { name: reason }),
+      ).toBeInTheDocument();
+    }
+    fireEvent.click(
+      within(userReportDialog).getByRole("radio", { name: "Other" }),
+    );
+    fireEvent.change(
+      within(userReportDialog).getByRole("textbox", {
+        name: "Additional details (optional)",
+      }),
+      { target: { value: "Please review this account." } },
+    );
+    fireEvent.click(
+      within(userReportDialog).getByRole("button", { name: "Submit report" }),
+    );
+    expect(
+      await within(userReportDialog).findByText(
+        "Thank you, your report has been submitted.",
+      ),
+    ).toBeVisible();
+    fireEvent.click(
+      within(userReportDialog).getByRole("button", { name: "Done" }),
+    );
     expect(screen.getByText("New Messages")).toBeInTheDocument();
     const messageTime = document.querySelector("time");
     expect(messageTime).toHaveAttribute("datetime", new Date(1).toISOString());
@@ -1653,7 +1752,7 @@ describe("Participant roster", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    await waitFor(() => expect(getParticipants).toHaveBeenCalledTimes(2));
+    expect(getParticipants).toHaveBeenCalledTimes(1);
     getParticipants.mockResolvedValue({
       hostIdentity: null,
       state: "VOTING",
@@ -1789,6 +1888,99 @@ describe("Participant roster", () => {
     fireEvent.click(screen.getByRole("button", { name: "Go to home" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(await screen.findByText("/")).toBeVisible();
+  });
+
+  it("preserves the closure explanation when the creator discovers a removed lobby", async () => {
+    getParticipants.mockRejectedValue(
+      new ApiError("Private lobby not found", 404),
+    );
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/debates/:topicId",
+          element: (
+            <DebateExperience
+              join={{
+                ...spectatorJoin,
+                isCreator: true,
+                lobbyName: "Our lobby",
+              }}
+            />
+          ),
+        },
+        { path: "/", element: <LocationProbe /> },
+      ],
+      { initialEntries: ["/debates/dream-cheating"] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.state).toEqual({ lobbyClosed: true });
+  });
+
+  it("keeps closure navigation state after restoring a room from tab storage", async () => {
+    rememberRoom({
+      ...spectatorJoin,
+      participantIdentity: "c0000000-0000-4000-8000-000000000010",
+    });
+    let releaseHome!: () => void;
+    const homeReady = new Promise<void>((resolve) => {
+      releaseHome = resolve;
+    });
+    const router = createMemoryRouter(
+      [
+        { path: "/debates/:topicId", element: <Debate /> },
+        {
+          path: "/",
+          loader: async () => {
+            await homeReady;
+            return null;
+          },
+          element: <LocationProbe />,
+        },
+      ],
+      { initialEntries: ["/debates/dream-cheating"] },
+    );
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(roomState.lobbyCallback).toBeDefined());
+    act(() =>
+      roomState.lobbyCallback?.({
+        payload: new TextEncoder().encode(
+          JSON.stringify({ type: "lobby-closed" }),
+        ),
+      }),
+    );
+    await waitFor(() => expect(router.state.navigation.state).toBe("loading"));
+    await act(async () => releaseHome());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(router.state.location.state).toEqual({ lobbyClosed: true });
+  });
+
+  it("returns participants home when an admin closes their lobby", async () => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/debates/:topicId",
+          element: <DebateExperience join={spectatorJoin} />,
+        },
+        { path: "/", element: <LocationProbe /> },
+      ],
+      { initialEntries: ["/debates/dream-cheating"] },
+    );
+    render(<RouterProvider router={router} />);
+
+    await waitFor(() => expect(roomState.lobbyCallback).toBeDefined());
+    act(() => {
+      roomState.lobbyCallback?.({
+        payload: new TextEncoder().encode(
+          JSON.stringify({ type: "lobby-closed" }),
+        ),
+      });
+    });
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(await screen.findByText("/")).toBeVisible();
+    expect(recalledRoom("dream-cheating")).toBeUndefined();
+    expect(disconnectRoom).toHaveBeenCalled();
   });
 
   it("deduplicates joins and rebuilds membership after leaves and reconnects", async () => {
@@ -3000,10 +3192,10 @@ describe("lobby round history", () => {
     const settings = screen.getByRole("dialog", { name: "Change topic" });
     const title = within(settings).getByLabelText("Prompt", { exact: true });
     fireEvent.change(title, { target: { value: "A new shared question?" } });
-    fireEvent.change(within(settings).getByLabelText("Side 1"), {
+    fireEvent.change(within(settings).getByLabelText("Affirmative position"), {
       target: { value: "New affirmative" },
     });
-    fireEvent.change(within(settings).getByLabelText("Side 2"), {
+    fireEvent.change(within(settings).getByLabelText("Opposing position"), {
       target: { value: "New opposing" },
     });
     const nextPrompt = {

@@ -1,4 +1,5 @@
 import { DEMO_HOST_ID, seedDemoAccounts } from "../accounts/seed-demo.js";
+import { topics as starterTopics } from "./data.js";
 import { pathToFileURL } from "node:url";
 
 import { PrivateLobbyEntity } from "../lobbies/entity.js";
@@ -41,6 +42,16 @@ export async function seedDemoTopics(databaseUrl: string, privateCode: string) {
   const orm = await openDatabase(databaseUrl);
   try {
     await seedDemoAccounts(orm);
+    // Seed discovery without replacing a live room's host, prompt, or results.
+    for (const topic of starterTopics) {
+      await orm.em
+        .fork()
+        .getConnection()
+        .execute(
+          "insert into public_lobby_state (topic_id, host_identity) values (?, null) on conflict do nothing",
+          [topic.id],
+        );
+    }
     const store = createPostgresPrivateLobbyStore(orm);
     const topics: (PrivateLobbyRecord & { name: string })[] =
       demoTopicDefinitions.map((topic) => ({

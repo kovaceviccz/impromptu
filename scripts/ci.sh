@@ -14,6 +14,9 @@ trap 'report_failure "$?"' EXIT
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
 
+# CI uses disposable Compose volumes and needs the development schema migrated.
+export DEV_DATABASE_RESET=true
+
 # Git Bash on Windows rewrites container paths such as /documents and passes
 # /c/... host paths that Docker cannot mount. Keep container paths literal and
 # give Docker Windows-style host paths instead.

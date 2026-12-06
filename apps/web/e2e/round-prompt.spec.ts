@@ -66,8 +66,12 @@ for (const visibility of ["public", "private"] as const) {
       .selectOption("moral-lying");
     const title = `Changed ${visibility} prompt ${Date.now()}?`;
     await page.getByLabel("Prompt", { exact: true }).fill(title);
-    await page.getByLabel("Side 1", { exact: true }).fill("New affirmative");
-    await page.getByLabel("Side 2", { exact: true }).fill("New opposing");
+    await page
+      .getByLabel("Affirmative position", { exact: true })
+      .fill("New affirmative");
+    await page
+      .getByLabel("Opposing position", { exact: true })
+      .fill("New opposing");
     await page.getByLabel("Category", { exact: true }).selectOption("Society");
     await page
       .getByRole("button", { name: "Save prompt", exact: true })

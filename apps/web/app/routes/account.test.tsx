@@ -105,10 +105,7 @@ describe("Account page", () => {
       await screen.findByRole("heading", { name: "Your account" }),
     ).toBeVisible();
     expect(screen.getByLabelText("Email")).toHaveValue("ada@example.com");
-    expect(screen.getByRole("link", { name: "Ada Lovelace" })).toHaveAttribute(
-      "href",
-      "/account",
-    );
+    expect(screen.getByRole("button", { name: "Ada Lovelace" })).toBeVisible();
 
     await router.navigate("/");
     await router.navigate("/account");
@@ -165,7 +162,10 @@ describe("Account page", () => {
     );
     const router = renderAccount();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ada Lovelace" }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Log Out" }));
 
     expect(await screen.findByText("Home")).toBeVisible();
     expect(router.state.location.pathname).toBe("/");
@@ -204,7 +204,7 @@ describe("Account page", () => {
     ).toHaveLength(8);
     const save = screen.getByRole("button", { name: "Save avatar" });
     expect(save).toBeDisabled();
-    const headerLink = screen.getByRole("link", { name: "Ada Lovelace" });
+    const headerLink = screen.getByRole("button", { name: "Ada Lovelace" });
     expect(headerLink.querySelector("[data-avatar]")).toHaveAttribute(
       "data-avatar",
       "default",
@@ -226,7 +226,7 @@ describe("Account page", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("link", { name: "Ada Lovelace" })
+          .getByRole("button", { name: "Ada Lovelace" })
           .querySelector("[data-avatar]"),
       ).toHaveAttribute("data-avatar", "rocket:violet"),
     );
@@ -261,10 +261,7 @@ describe("Account page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByText("Profile updated.")).toBeVisible();
-    expect(screen.getByRole("link", { name: "Ada Byron" })).toHaveAttribute(
-      "href",
-      "/account",
-    );
+    expect(screen.getByRole("button", { name: "Ada Byron" })).toBeVisible();
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/account",
