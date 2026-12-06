@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { RoundPrompt } from "../topics/contract.js";
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
+import type { SpeakingTurns } from "../topics/turns.js";
 
 export type PublicLobbyState = {
   topicId: string;
@@ -12,6 +13,7 @@ export type PublicLobbyState = {
   roundId?: string | null;
   currentPrompt?: RoundPrompt | null;
   roundEndsAt?: Date | null;
+  turns?: SpeakingTurns | null;
   voting?: Voting | null;
 };
 
@@ -44,6 +46,7 @@ export interface PublicLobbyStateStore {
     voting?: Voting | null,
     roundId?: string,
     expectedRoundId?: string | null,
+    turns?: SpeakingTurns | null,
   ): Promise<boolean>;
   dueRounds(now: Date): Promise<PublicLobbyState[]>;
   dueVotes(now: Date): Promise<PublicLobbyState[]>;
@@ -94,6 +97,7 @@ export function createMemoryPublicLobbyStateStore(
         currentPrompt: null,
         roundEndsAt: null,
         voting: null,
+        turns: null,
       });
       return true;
     },
@@ -147,6 +151,7 @@ export function createMemoryPublicLobbyStateStore(
       voting,
       roundId,
       expectedRoundId,
+      turns,
     ) {
       const current = states.get(topicId);
       if (
@@ -162,6 +167,7 @@ export function createMemoryPublicLobbyStateStore(
         ...(roundId !== undefined ? { roundId } : {}),
         ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
         ...(voting !== undefined ? { voting } : {}),
+        ...(turns !== undefined ? { turns } : {}),
       });
       return true;
     },

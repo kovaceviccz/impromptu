@@ -1,14 +1,28 @@
 import { PrepareNextRound } from "~/components/prepare-next-round";
 import { RoundPromptEditor } from "~/components/round-prompt-editor";
 import { RoundHistory } from "~/components/round-history";
+import { PreparationTools } from "~/components/preparation-tools";
+import { mutedListSchema, useLocalLibrary } from "~/lib/local-library";
+import { mergeChatMessage } from "~/lib/chat-messages";
 import { InvitationTools } from "~/components/invitation-tools";
 import {
+  AVATAR_ATTRIBUTE,
   PRODUCT,
   joinBodySchema,
   joinResultSchema,
   chatMessageSchema,
+  parseAvatar,
+  reactionEmojis,
+  reactionSchema,
+  speakingTurnAt,
+  turnLengthOptions,
+  DEFAULT_TURN_SECONDS,
   type ChatMessage,
   type CompletedRound,
+  type Reaction,
+  type ReactionEmoji,
+  type SpeakingTurn,
+  type SpeakingTurns,
   type LobbyState,
   type RoundResults,
   type RoundPrompt,
@@ -73,6 +87,8 @@ import {
   EmojiPickerSearch,
 } from "~/components/ui/emoji-picker";
 import { DevicePreview } from "~/components/device-preview";
+import { ThemeToggle } from "~/components/theme-toggle";
+import { UserAvatar } from "~/components/user-avatar";
 import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import {
@@ -115,6 +131,8 @@ import {
   joinTopic,
   leaveTopic,
   sendRoomChatMessage,
+  updateRoomChatMessage,
+  sendRoomReaction,
   startDebate as startDebateRequest,
 } from "../api";
 import {
@@ -134,13 +152,27 @@ const chatTimeFormatter = new Intl.DateTimeFormat(undefined, {
 const voteSurface =
   "flex min-h-14 min-w-24 basis-0 shrink items-center justify-between gap-2 rounded-lg px-3 py-2 text-left whitespace-normal transition-[flex-grow,background-color,color] duration-300 ease-out";
 const sideTints = [
-  "bg-emerald-50 text-emerald-900",
-  "bg-red-50 text-red-900",
+  "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-100",
+  "bg-red-50 text-red-900 dark:bg-red-950/70 dark:text-red-100",
+] as const;
+const sideHeaderTints = [
+  "bg-emerald-50/80 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-100",
+  "bg-red-50/70 text-red-900 dark:bg-red-950/70 dark:text-red-100",
 ] as const;
 const voteSurfaceColors = [
-  "bg-emerald-50 text-emerald-800 hover:bg-emerald-100 aria-pressed:bg-emerald-800 aria-pressed:text-white",
-  "bg-red-50 text-red-800 hover:bg-red-100 aria-pressed:bg-red-800 aria-pressed:text-white",
+  "bg-emerald-50 text-emerald-800 hover:bg-emerald-100 aria-pressed:bg-emerald-800 aria-pressed:text-white dark:bg-emerald-950/70 dark:text-emerald-200 dark:hover:bg-emerald-900/70 dark:aria-pressed:bg-emerald-700 dark:aria-pressed:text-white",
+  "bg-red-50 text-red-800 hover:bg-red-100 aria-pressed:bg-red-800 aria-pressed:text-white dark:bg-red-950/70 dark:text-red-200 dark:hover:bg-red-900/70 dark:aria-pressed:bg-red-700 dark:aria-pressed:text-white",
 ] as const;
+const REACTION_DATA_TOPIC = "impromptu.reaction";
+const REACTION_COOLDOWN_MS = 1000;
+const REACTION_LIFETIME_MS = 3000;
+const MAX_VISIBLE_REACTIONS = 30;
+const reactionLabels: Record<ReactionEmoji, string> = {
+  "👏": "Applause",
+  "🔥": "Fire",
+  "😂": "Laughing",
+  "🤔": "Thinking",
+};
 
 export function meta() {
   return [{ title: PRODUCT.name }];
@@ -238,6 +270,12 @@ function sideOf(participant: RoomParticipant, viewer: JoinResult) {
     : participant.attributes[SIDE_ATTRIBUTE];
 }
 
+function avatarOf(participant: RoomParticipant, viewer: JoinResult) {
+  return isViewer(participant, viewer)
+    ? (viewer.avatar ?? null)
+    : parseAvatar(participant.attributes?.[AVATAR_ATTRIBUTE]);
+}
+
 /** Places each publishing participant on the side issued in their token. */
 function assignDebaters(participants: RoomParticipant[], viewer: JoinResult) {
   const debaters = participants
@@ -268,17 +306,51 @@ function isSourceOff(participant: RoomParticipant, source: Track.Source) {
   return participant.getTrackPublication(source)?.isMuted === true;
 }
 
-function ConnectingIndicator() {
+const NO_VIDEO_AFTER_MS = 10_000;
+
+/** With `noVideoMessage`, gives up on "Connecting…" when no video arrives. */
+function ConnectingIndicator({ noVideoMessage }: { noVideoMessage?: string }) {
+  const [timedOut, setTimedOut] = useState(false);
+  const canTimeOut = noVideoMessage !== undefined;
+  useEffect(() => {
+    if (!canTimeOut) return undefined;
+    const timer = setTimeout(() => setTimedOut(true), NO_VIDEO_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      setTimedOut(false);
+    };
+  }, [canTimeOut]);
+
   return (
-    <output className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-neutral-950 text-sm text-neutral-300">
-      <Spinner className="size-6" />
-      Connecting…
+    <output className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-neutral-950 px-6 text-center text-sm text-neutral-300">
+      {timedOut && noVideoMessage ? (
+        <>
+          <VideoOffIcon aria-hidden="true" className="size-6" />
+          {noVideoMessage}
+        </>
+      ) : (
+        <>
+          <Spinner className="size-6" />
+          Connecting…
+        </>
+      )}
     </output>
   );
 }
 
+function noVideoMessageFor(isOwnTile: boolean, cameraName?: string) {
+  if (!isOwnTile) return "No video from this debater yet.";
+  return `No picture from ${cameraName || "your camera"}. Check its privacy shutter, or pick another camera in your browser's site settings and reload.`;
+}
+
 /** Keeps "Connecting…" over the tile until the first frame actually plays. */
-function LiveVideo({ track }: { track: TrackReference }) {
+function LiveVideo({
+  isOwnTile,
+  track,
+}: {
+  isOwnTile: boolean;
+  track: TrackReference;
+}) {
   const [playing, setPlaying] = useState(false);
   return (
     <>
@@ -294,7 +366,14 @@ function LiveVideo({ track }: { track: TrackReference }) {
           width: "100%",
         }}
       />
-      {playing ? null : <ConnectingIndicator />}
+      {playing ? null : (
+        <ConnectingIndicator
+          noVideoMessage={noVideoMessageFor(
+            isOwnTile,
+            track.publication.track?.mediaStreamTrack.label,
+          )}
+        />
+      )}
     </>
   );
 }
@@ -359,7 +438,7 @@ function MediaControls() {
     <div className="absolute inset-x-0 bottom-3 z-10 flex flex-col items-center gap-2">
       {error ? (
         <p
-          className="rounded-md bg-destructive px-2 py-1 text-xs text-white"
+          className="rounded-md bg-destructive px-2 py-1 text-xs text-white dark:text-neutral-950"
           role="alert"
         >
           {error}
@@ -398,7 +477,15 @@ function MediaControls() {
   );
 }
 
-function DebateVideos({ join }: { join: JoinResult }) {
+function DebateVideos({
+  children,
+  join,
+  speakingSide,
+}: {
+  children?: ReactNode;
+  join: JoinResult;
+  speakingSide?: 0 | 1;
+}) {
   const { sides } = join;
   const participants = useRoomParticipants(join);
   const cameraTracks = useTracks([Track.Source.Camera]);
@@ -406,7 +493,7 @@ function DebateVideos({ join }: { join: JoinResult }) {
   const connection = useConnectionState();
 
   return (
-    <section className="grid min-h-0 grid-cols-2 bg-background">
+    <section className="relative grid min-h-0 grid-cols-2 bg-background">
       {sides.map((side, slot) => {
         const participant = debatersBySide.get(slot);
         const track = cameraTracks.find(
@@ -423,35 +510,41 @@ function DebateVideos({ join }: { join: JoinResult }) {
           participant !== undefined &&
           isSourceOff(participant, Track.Source.Microphone);
 
+        const isSpeaking = speakingSide === slot;
+
         return (
           <article
             className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)]"
+            data-speaking={isSpeaking || undefined}
             key={side}
           >
             <header
-              className={
-                "px-3 py-2 text-center " +
-                (slot === 0 ? "bg-emerald-50/80" : "bg-red-50/70")
-              }
+              className={"px-3 py-2 text-center " + sideHeaderTints[slot]}
             >
-              <h2
-                className={
-                  "font-editorial text-base font-semibold [overflow-wrap:anywhere] sm:text-lg " +
-                  (slot === 0 ? "text-emerald-900" : "text-red-900")
-                }
-              >
+              <h2 className="font-editorial text-base font-semibold [overflow-wrap:anywhere] sm:text-lg">
                 {side}
               </h2>
             </header>
-            <figure className="relative m-0 min-h-0 overflow-hidden bg-neutral-950 text-white">
+            <figure
+              className={
+                "relative m-0 min-h-0 overflow-hidden bg-neutral-950 text-white transition-shadow duration-300 " +
+                (isSpeaking
+                  ? "shadow-[inset_0_0_0_4px_var(--color-amber-400)]"
+                  : "")
+              }
+            >
+              {isSpeaking ? (
+                <Badge className="absolute top-3 right-3 z-20 h-auto rounded-md bg-amber-400 px-2 py-1 text-sm font-semibold text-amber-950">
+                  <MicIcon aria-hidden="true" />
+                  Speaking
+                </Badge>
+              ) : null}
               {label ? (
                 <figcaption className="absolute top-3 left-3 z-20 flex items-center gap-1.5">
                   <Badge
                     className={
                       "h-auto rounded-md px-2 py-1 text-sm " +
-                      (slot === 0
-                        ? "bg-emerald-50/80 text-emerald-900"
-                        : "bg-red-50/70 text-red-900")
+                      sideHeaderTints[slot]
                     }
                   >
                     {label}
@@ -486,9 +579,19 @@ function DebateVideos({ join }: { join: JoinResult }) {
                     name={label || (isOwnTile ? join.displayName : "Debater")}
                   />
                 ) : track && connection === ConnectionState.Connected ? (
-                  <LiveVideo key={participant.identity} track={track} />
+                  <LiveVideo
+                    isOwnTile={isOwnTile}
+                    key={participant.identity}
+                    track={track}
+                  />
                 ) : (
-                  <ConnectingIndicator />
+                  <ConnectingIndicator
+                    noVideoMessage={
+                      connection === ConnectionState.Connected
+                        ? noVideoMessageFor(isOwnTile)
+                        : undefined
+                    }
+                  />
                 )}
               </div>
               {isOwnTile && join.role === "debater" ? <MediaControls /> : null}
@@ -496,13 +599,14 @@ function DebateVideos({ join }: { join: JoinResult }) {
           </article>
         );
       })}
+      {children}
     </section>
   );
 }
 
-function RoomChat({
-  chatMessages,
-  onChatMessage,
+export function RoomChat({
+  chatMessages: savedMessages,
+  onChatMessage: saveMessage,
   canSend,
   initialDisplayName,
   lobbyId,
@@ -510,8 +614,8 @@ function RoomChat({
   token,
   topicId,
 }: {
-  chatMessages: ChatMessage[];
-  onChatMessage: (message: ChatMessage) => void;
+  chatMessages?: ChatMessage[];
+  onChatMessage?: (message: ChatMessage) => void;
   canSend: boolean;
   initialDisplayName?: string;
   lobbyId: string;
@@ -520,6 +624,25 @@ function RoomChat({
   topicId: string;
 }) {
   const room = useRoomContext();
+  const [localMessages, setLocalMessages] = useState<ChatMessage[]>([]);
+  const chatMessages = savedMessages ?? localMessages;
+  const onChatMessage = useCallback(
+    (message: ChatMessage) => {
+      if (saveMessage) saveMessage(message);
+      else setLocalMessages((current) => mergeChatMessage(current, message));
+    },
+    [saveMessage],
+  );
+  const muted = useLocalLibrary("impromptu.muted.v1", mutedListSchema);
+  const [editing, setEditing] = useState<ChatMessage>();
+  const [editText, setEditText] = useState("");
+  const [deleting, setDeleting] = useState<ChatMessage>();
+  const [updating, setUpdating] = useState(false);
+  const visibleMessages = chatMessages.filter(
+    (message) =>
+      !message.deleted &&
+      !muted.items.some((item) => item.identity === message.senderIdentity),
+  );
   const [isSending, setIsSending] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string>();
@@ -544,6 +667,36 @@ function RoomChat({
     [onChatMessage],
   );
   useDataChannel("impromptu.chat", receiveMessage);
+
+  async function changeMessage(
+    message: ChatMessage,
+    action: "edit" | "delete",
+  ) {
+    setUpdating(true);
+    setError(undefined);
+    try {
+      onChatMessage(
+        await updateRoomChatMessage({
+          topicId,
+          lobbyId,
+          token,
+          messageId: message.id,
+          action,
+          ...(action === "edit" ? { message: editText.trim() } : {}),
+        }),
+      );
+      setEditing(undefined);
+      setDeleting(undefined);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Message could not be updated.",
+      );
+    } finally {
+      setUpdating(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -585,19 +738,137 @@ function RoomChat({
   }
 
   return (
-    <section className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] bg-background">
+    <section className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] bg-background">
+      <div className="grid gap-2 border-b p-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-semibold">Audience chat</span>
+          <PreparationTools />
+        </div>
+        <details>
+          <summary className="cursor-pointer text-sm">
+            Muted participants ({muted.items.length})
+          </summary>
+          {muted.items.length === 0 && (
+            <p className="text-xs">No participants muted.</p>
+          )}
+          {muted.items.map((item) => (
+            <div
+              className="flex items-center justify-between gap-2"
+              key={item.identity}
+            >
+              <span>{item.name}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  muted.save(
+                    muted.items.filter(
+                      (entry) => entry.identity !== item.identity,
+                    ),
+                  )
+                }
+              >
+                Unmute {item.name}
+              </Button>
+            </div>
+          ))}
+        </details>
+        {muted.error && <p role="alert">{muted.error}</p>}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+      <Dialog
+        open={Boolean(editing)}
+        onOpenChange={(open) => {
+          if (!open && !updating) setEditing(undefined);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit message</DialogTitle>
+            <DialogDescription>
+              Your changes will be visible to everyone in this lobby.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="grid gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (editing) void changeMessage(editing, "edit");
+            }}
+          >
+            <label htmlFor="chat-edit-text">
+              Message text
+              <Input
+                id="chat-edit-text"
+                value={editText}
+                maxLength={500}
+                required
+                onChange={(event) => setEditText(event.target.value)}
+              />
+            </label>
+            {error && <p role="alert">{error}</p>}
+            <Button
+              type="submit"
+              disabled={
+                updating ||
+                !editText.trim() ||
+                editText.trim() === editing?.message
+              }
+            >
+              Save changes
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={Boolean(deleting)}
+        onOpenChange={(open) => {
+          if (!open && !updating) setDeleting(undefined);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete message?</DialogTitle>
+            <DialogDescription>
+              This removes your message for everyone in the lobby.
+            </DialogDescription>
+          </DialogHeader>
+          {error && <p role="alert">{error}</p>}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={updating}
+              onClick={() => setDeleting(undefined)}
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={updating}
+              onClick={() => {
+                if (deleting) void changeMessage(deleting, "delete");
+              }}
+            >
+              Confirm deletion
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <MessageScrollerProvider autoScroll>
         <MessageScroller>
           <MessageScrollerViewport>
             <MessageScrollerContent className="gap-4 p-4">
-              {chatMessages.length === 0 ? (
+              {visibleMessages.length === 0 ? (
                 <p className="my-auto text-center text-sm text-muted-foreground">
                   {canSend
                     ? "No messages yet. Start the conversation."
                     : "No spectator messages yet."}
                 </p>
               ) : (
-                chatMessages.map((message) => {
+                visibleMessages.map((message) => {
                   const name = message.senderName;
                   const isOwnMessage =
                     message.senderIdentity === participantIdentity;
@@ -610,7 +881,8 @@ function RoomChat({
                     >
                       <Message align={isOwnMessage ? "end" : "start"}>
                         <MessageContent>
-                          <MessageHeader className="gap-2">
+                          <MessageHeader className="items-center gap-2">
+                            <UserAvatar avatar={message.senderAvatar} />
                             <span className="truncate">{name}</span>
                             <time
                               className="shrink-0 font-normal"
@@ -624,6 +896,67 @@ function RoomChat({
                           >
                             <BubbleContent>{message.message}</BubbleContent>
                           </Bubble>
+                          {message.edited && (
+                            <span
+                              className={
+                                isOwnMessage
+                                  ? "self-end text-xs text-muted-foreground"
+                                  : "self-start text-xs text-muted-foreground"
+                              }
+                            >
+                              Edited
+                            </span>
+                          )}
+                          <div
+                            className={
+                              isOwnMessage
+                                ? "flex gap-1 self-end"
+                                : "flex gap-1 self-start"
+                            }
+                          >
+                            {isOwnMessage ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setError(undefined);
+                                    setEditing(message);
+                                    setEditText(message.message);
+                                  }}
+                                >
+                                  Edit
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setError(undefined);
+                                    setDeleting(message);
+                                  }}
+                                >
+                                  Delete
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={!muted.ready}
+                                onClick={() =>
+                                  muted.save([
+                                    ...muted.items,
+                                    {
+                                      identity: message.senderIdentity,
+                                      name: message.senderName,
+                                    },
+                                  ])
+                                }
+                              >
+                                Mute {name}
+                              </Button>
+                            )}
+                          </div>
                         </MessageContent>
                       </Message>
                     </MessageScrollerItem>
@@ -644,11 +977,6 @@ function RoomChat({
           className="grid gap-2 bg-muted/40 p-3"
           onSubmit={(event) => void submit(event)}
         >
-          {error ? (
-            <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
           <label className="sr-only" htmlFor="room-chat-input">
             {hasDisplayName ? "Message" : "Display name"}
           </label>
@@ -734,6 +1062,8 @@ function ParticipantStatus({
     readiness?: DebaterReadiness;
     roundEndsAt?: string | null;
     roundId?: string | null;
+    turns?: SpeakingTurns | null;
+    serverTime?: number;
     votingEndsAt?: string | null;
     voteCounts?: [number, number];
     selectedVote?: "0" | "1" | null;
@@ -810,6 +1140,19 @@ function ParticipantStatus({
       room.off(RoomEvent.ParticipantConnected, refresh);
     };
   }, [refresh, room]);
+  // A round start brings the speaking-turn timeline; fetch it now instead of
+  // waiting for the next poll so the turn timer appears for everyone at once.
+  const seenState = useRef(join.state);
+  useEffect(() => {
+    const previous = seenState.current;
+    seenState.current = join.state;
+    if (
+      previous !== join.state &&
+      join.state === "DEBATE_IN_PROGRESS" &&
+      connectedOnce.current
+    )
+      refresh();
+  }, [join.state, refresh]);
   return (
     <div className="relative flex items-center">
       <RoundHistory
@@ -1029,6 +1372,9 @@ function ParticipantRoster({
                   }
                   key={side}
                 >
+                  {participant ? (
+                    <UserAvatar avatar={avatarOf(participant, join)} />
+                  ) : null}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">
                       {participant ? nameOf(participant) : "Open"}
@@ -1042,8 +1388,8 @@ function ParticipantRoster({
                     <Button
                       className={
                         sideIndex === 0
-                          ? "bg-emerald-100 text-emerald-900 hover:bg-emerald-200"
-                          : "bg-red-100 text-red-900 hover:bg-red-200"
+                          ? "bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:bg-emerald-900 dark:text-emerald-50 dark:hover:bg-emerald-800"
+                          : "bg-red-100 text-red-900 hover:bg-red-200 dark:bg-red-900 dark:text-red-50 dark:hover:bg-red-800"
                       }
                       disabled={changing}
                       size="xs"
@@ -1086,9 +1432,10 @@ function ParticipantRoster({
             <ul className="mt-2 grid max-h-28 gap-1 overflow-y-auto text-sm">
               {spectators.map((participant) => (
                 <li
-                  className="flex min-w-0 items-center gap-2 rounded-md bg-sky-50 px-2 py-1 text-sky-950"
+                  className="flex min-w-0 items-center gap-2 rounded-md bg-sky-50 px-2 py-1 text-sky-950 dark:bg-sky-950/60 dark:text-sky-50"
                   key={participant.identity}
                 >
+                  <UserAvatar avatar={avatarOf(participant, join)} />
                   <span className="truncate">{nameOf(participant)}</span>
                   {isHost(participant, join) ? (
                     <span className="text-xs text-muted-foreground">Host</span>
@@ -1553,6 +1900,223 @@ export function RoundCountdown({
   );
 }
 
+/**
+ * Follows the shared speaking-turn timeline, re-rendering exactly when the
+ * displayed second or speaker changes so every component flips together.
+ */
+export function useSpeakingTurn(
+  turns: SpeakingTurns | null | undefined,
+  clockOffset = 0,
+): SpeakingTurn | undefined {
+  const [now, setNow] = useState(Date.now);
+
+  useEffect(() => {
+    if (!turns) return undefined;
+    const timeline = turns;
+    let timer: ReturnType<typeof setTimeout>;
+    function tick() {
+      const current = Date.now();
+      setNow(current);
+      timer = setTimeout(
+        tick,
+        speakingTurnAt(timeline, current + clockOffset).msUntilChange,
+      );
+    }
+    // The clock may have been idle before this timeline arrived; catch up.
+    timer = setTimeout(tick, 0);
+    return () => clearTimeout(timer);
+  }, [turns, clockOffset]);
+
+  return turns ? speakingTurnAt(turns, now + clockOffset) : undefined;
+}
+
+export function TurnTimer({
+  join,
+  turn,
+}: {
+  join: JoinResult;
+  turn: SpeakingTurn;
+}) {
+  const participants = useRoomParticipants(join);
+  const debater = assignDebaters(participants, join).get(turn.sideIndex);
+  const name =
+    (debater && displayNameOf(debater, join)) || join.sides[turn.sideIndex];
+  const urgent = turn.timesUp || turn.secondsRemaining <= 10;
+  const remaining = `${Math.floor(turn.secondsRemaining / 60)}:${String(turn.secondsRemaining % 60).padStart(2, "0")}`;
+
+  return (
+    <section
+      aria-label="Speaking turn"
+      className={
+        "col-span-full flex flex-wrap items-center justify-center gap-x-5 gap-y-1 rounded-lg px-4 py-2 transition-colors " +
+        (urgent
+          ? "bg-red-50 text-red-800 dark:bg-red-950/60 dark:text-red-200"
+          : "bg-card")
+      }
+      data-urgent={urgent || undefined}
+    >
+      <p className="min-w-0 text-center text-sm">
+        {turn.timesUp ? (
+          <>
+            <strong className="font-semibold">Time&apos;s up.</strong> Next:{" "}
+            <span className="font-medium">{name}</span>
+          </>
+        ) : (
+          <>
+            <span className="font-medium">{name}</span>
+            <span className={urgent ? "" : "text-muted-foreground"}>
+              {" "}
+              is speaking
+            </span>
+          </>
+        )}
+      </p>
+      <div
+        aria-label="Speaking turn time remaining"
+        className="flex items-baseline gap-2"
+        role="timer"
+      >
+        <span className="font-editorial text-3xl font-semibold tabular-nums">
+          {remaining}
+        </span>
+        {turn.timesUp ? (
+          <span className="text-sm font-semibold uppercase tracking-wide">
+            Time&apos;s up
+          </span>
+        ) : null}
+      </div>
+      <p aria-live="polite" className="sr-only">
+        {turn.timesUp ? `Time's up. ${name} is next.` : `${name}'s turn.`}
+      </p>
+    </section>
+  );
+}
+
+type FloatingReaction = Reaction & { left: number };
+
+function reactionOffset(id: string) {
+  let hash = 0;
+  for (const character of id) hash = (hash * 31 + character.charCodeAt(0)) | 0;
+  return 8 + (Math.abs(hash) % 84);
+}
+
+/** Floats spectator reactions over the debate and offers spectators a bar. */
+export function Reactions({ join }: { join: JoinResult }) {
+  const [reactions, setReactions] = useState<FloatingReaction[]>([]);
+  const [coolingDown, setCoolingDown] = useState(false);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending) clearTimeout(timer);
+      pending.clear();
+    };
+  }, []);
+
+  const later = useCallback((action: () => void, delay: number) => {
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      action();
+    }, delay);
+    timers.current.add(timer);
+  }, []);
+
+  const show = useCallback(
+    (reaction: Reaction) => {
+      setReactions((current) =>
+        current.some((item) => item.id === reaction.id)
+          ? current
+          : [
+              ...current.slice(-(MAX_VISIBLE_REACTIONS - 1)),
+              { ...reaction, left: reactionOffset(reaction.id) },
+            ],
+      );
+      later(
+        () =>
+          setReactions((current) =>
+            current.filter((item) => item.id !== reaction.id),
+          ),
+        REACTION_LIFETIME_MS,
+      );
+    },
+    [later],
+  );
+
+  const receive = useCallback(
+    (data: { payload: Uint8Array }) => {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(new TextDecoder().decode(data.payload));
+      } catch {
+        return;
+      }
+      const result = reactionSchema.safeParse(decoded);
+      if (result.success) show(result.data);
+    },
+    [show],
+  );
+  useDataChannel(REACTION_DATA_TOPIC, receive);
+
+  async function react(emoji: ReactionEmoji) {
+    if (coolingDown) return;
+    setCoolingDown(true);
+    later(() => setCoolingDown(false), REACTION_COOLDOWN_MS);
+    try {
+      show(
+        await sendRoomReaction({
+          emoji,
+          lobbyId: join.lobbyId,
+          token: join.token,
+          topicId: join.topicId,
+        }),
+      );
+    } catch {
+      // A dropped or rate-limited reaction is not worth interrupting the debate.
+    }
+  }
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+        data-testid="reaction-layer"
+      >
+        {reactions.map((reaction) => (
+          <span
+            className="animate-reaction-float absolute bottom-16 -translate-x-1/2 text-4xl drop-shadow-md select-none"
+            key={reaction.id}
+            style={{ left: `${reaction.left}%` }}
+          >
+            {reaction.emoji}
+          </span>
+        ))}
+      </div>
+      {join.role === "spectator" ? (
+        <fieldset className="absolute bottom-3 left-1/2 z-30 m-0 flex min-w-0 -translate-x-1/2 gap-1 rounded-full border-0 bg-background/85 p-1 shadow-md ring-1 ring-border backdrop-blur">
+          <legend className="sr-only">Send a reaction</legend>
+          {reactionEmojis.map((emoji) => (
+            <Button
+              aria-label={`React with ${reactionLabels[emoji].toLowerCase()}`}
+              className="rounded-full text-xl"
+              disabled={coolingDown}
+              key={emoji}
+              size="icon"
+              title={reactionLabels[emoji]}
+              type="button"
+              variant="ghost"
+              onClick={() => void react(emoji)}
+            >
+              <span aria-hidden="true">{emoji}</span>
+            </Button>
+          ))}
+        </fieldset>
+      ) : null}
+    </>
+  );
+}
+
 function LeaveButton({
   join,
   leaving,
@@ -1678,11 +2242,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   const [join, setJoin] = useState(initialJoin);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const rememberChatMessage = useCallback((message: ChatMessage) => {
-    setChatMessages((current) =>
-      current.some((item) => item.id === message.id)
-        ? current
-        : [...current, message],
-    );
+    setChatMessages((current) => mergeChatMessage(current, message));
   }, []);
 
   const navigate = useNavigate();
@@ -1712,7 +2272,14 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   const [preparingRound, setPreparingRound] = useState(false);
   const [prepareRetry, setPrepareRetry] = useState<string | null>(null);
   const preparePending = useRef(false);
+  const [turnSeconds, setTurnSeconds] = useState<number>(DEFAULT_TURN_SECONDS);
   const [roundEndsAt, setRoundEndsAt] = useState<string | null>();
+  const [turns, setTurns] = useState<SpeakingTurns | null>(null);
+  const [clockOffset, setClockOffset] = useState(0);
+  const turn = useSpeakingTurn(
+    join.state === "DEBATE_IN_PROGRESS" ? turns : null,
+    clockOffset,
+  );
   const [voting, setVoting] = useState<VotingStatus>({});
   const [currentPrompt, setCurrentPrompt] = useState<RoundPrompt>();
   const currentRound = useRef({ id: voting.roundId, state: join.state });
@@ -1806,6 +2373,8 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       readiness?: DebaterReadiness;
       roundEndsAt?: string | null;
       roundId?: string | null;
+      turns?: SpeakingTurns | null;
+      serverTime?: number;
       votingEndsAt?: string | null;
       voteCounts?: [number, number];
       selectedVote?: "0" | "1" | null;
@@ -1815,6 +2384,20 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
       setReadiness(status.readiness);
       setRoundEndsAt(status.roundEndsAt);
       if (status.currentPrompt) setCurrentPrompt(status.currentPrompt);
+      const nextTurns = status.turns ?? null;
+      setTurns((current) =>
+        current?.startedAt === nextTurns?.startedAt &&
+        current?.turnSeconds === nextTurns?.turnSeconds
+          ? current
+          : nextTurns,
+      );
+      if (status.serverTime !== undefined) {
+        const offset = status.serverTime - Date.now();
+        // Ignore request-latency jitter so timers do not twitch every poll.
+        setClockOffset((current) =>
+          Math.abs(current - offset) > 250 ? offset : current,
+        );
+      }
       setVoting(status);
       setNow(Date.now());
       setJoin((current) => ({
@@ -1935,6 +2518,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
         ...(endMode === "timer"
           ? { durationSeconds: durationMinutes * 60 }
           : {}),
+        turnSeconds,
         lobbyId: join.lobbyId,
         token: join.token,
         roundId: requestedRoundId,
@@ -2022,7 +2606,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
             </Button>
           </DialogContent>
         </Dialog>
-        <header className="grid min-w-0 grid-cols-1 items-center gap-3 bg-[#fbfcfe] px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-6 sm:px-6">
+        <header className="grid min-w-0 grid-cols-1 items-center gap-3 bg-header px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-6 sm:px-6">
           <div className="min-w-0">
             <p className="font-editorial text-base font-semibold text-primary">
               {PRODUCT.name}
@@ -2047,6 +2631,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               onPrivateLobbyNotFound={onPrivateLobbyNotFound}
               onStatus={updateLobbyStatus}
             />
+            <ThemeToggle className="size-12" />
             <InvitationTools join={join} />
             {join.state === "WAITING" ? (
               <DevicePreview className="size-12" />
@@ -2079,7 +2664,9 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
         </header>
 
         <div className="grid min-h-0 min-w-0 grid-rows-[minmax(10rem,26svh)_minmax(0,1fr)] sm:grid-rows-[minmax(12rem,36svh)_minmax(0,1fr)] lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)] lg:grid-rows-1">
-          <DebateVideos join={join} />
+          <DebateVideos join={join} speakingSide={turn && turn.sideIndex}>
+            <Reactions join={join} />
+          </DebateVideos>
           <AudiencePanel
             chatMessages={chatMessages}
             onChatMessage={rememberChatMessage}
@@ -2171,6 +2758,29 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
                       >
                         <div className="mt-2 grid gap-3 pb-1">
                           <div className="grid gap-1.5">
+                            <label htmlFor="turn-length">
+                              Speaking turn length
+                            </label>
+                            <select
+                              id="turn-length"
+                              className="h-10 rounded-lg border border-input bg-background px-3 text-sm"
+                              value={turnSeconds}
+                              onChange={(event) =>
+                                setTurnSeconds(Number(event.target.value))
+                              }
+                            >
+                              {turnLengthOptions.map((seconds) => (
+                                <option key={seconds} value={seconds}>
+                                  {seconds < 60
+                                    ? `${seconds} seconds`
+                                    : seconds % 60 === 0
+                                      ? `${seconds / 60} minute${seconds === 60 ? "" : "s"}`
+                                      : `${seconds / 60} minutes`}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="grid gap-1.5">
                             <label htmlFor="round-end-mode">End round by</label>
                             <select
                               id="round-end-mode"
@@ -2223,6 +2833,9 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
                     </DialogContent>
                   </Dialog>
                 </LobbyStatus>
+                {join.state === "DEBATE_IN_PROGRESS" && turn ? (
+                  <TurnTimer join={join} turn={turn} />
+                ) : null}
                 {join.state === "DEBATE_IN_PROGRESS" && roundEndsAt ? (
                   <RoundCountdown endsAt={roundEndsAt} />
                 ) : null}

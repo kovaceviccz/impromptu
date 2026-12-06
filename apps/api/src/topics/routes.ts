@@ -1,5 +1,6 @@
 import { createDebaterReadiness } from "../lobbies/readiness.js";
 import { createPublicRoomSessions } from "../lobbies/public-sessions.js";
+import type { ChatMessage } from "./contract.js";
 import {
   linkEmail,
   SendingLimits,
@@ -43,6 +44,8 @@ import type {
   LobbyTag,
   RoundPrompt,
 } from "./contract.js";
+import { DEFAULT_TURN_SECONDS } from "./turns.js";
+import type { Avatar } from "../accounts/avatar.js";
 import type { AccountStore } from "../accounts/store.js";
 import { SESSION_COOKIE } from "../accounts/routes.js";
 import type { DebateResultStore } from "../statistics/store.js";
@@ -62,6 +65,8 @@ export type TopicRoutesOptions = {
 };
 
 const CHAT_DATA_TOPIC = "impromptu.chat";
+const REACTION_DATA_TOPIC = "impromptu.reaction";
+const REACTION_INTERVAL_MS = 1000;
 
 type ResolvedTopic = {
   id: string;
@@ -89,6 +94,7 @@ function makeJoinResult(input: {
   sideIndex: DebateSide | null;
   isCreator: boolean;
   hostIdentity: string | null;
+  avatar?: Avatar | null;
   lobbyName?: string;
   visibility?: "public" | "private";
   joinCode?: string;
@@ -106,6 +112,10 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   options,
 ) => {
   const readiness = createDebaterReadiness();
+  // Chat is ephemeral, like the LiveKit audience stream. Keep a bounded ownership
+  // ledger for the most recent messages; never trust ownership from the client.
+  const messages = new Map<string, { roomName: string; value: ChatMessage }>();
+  const mutations = new Set<string>();
   const allocation = createRoleAllocator(
     options.livekit,
     options.tokenTtlSeconds,
@@ -124,6 +134,8 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       readiness.clear(id);
       await allocation.reset(id);
       options.chatPolicy.clearRoom(previousRoom);
+      for (const [messageId, message] of messages)
+        if (message.roomName === previousRoom) messages.delete(messageId);
     },
   });
   const invitationSecret =
@@ -271,12 +283,17 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       };
     },
   );
-  async function newParticipantIdentity(request: FastifyRequest) {
+  /** Signed-in users join as their account; guests get a fresh identity. */
+  async function newParticipant(request: FastifyRequest) {
     const sessionToken = request.cookies[SESSION_COOKIE];
     const account = sessionToken
       ? await options.accounts.findSessionAccount(sessionToken)
       : undefined;
-    return account?.id ?? randomUUID();
+    return {
+      accountId: account?.id,
+      identity: account?.id ?? randomUUID(),
+      avatar: account?.avatar ?? null,
+    };
   }
   function findLobby(id: string) {
     return z.uuid().safeParse(id).success
@@ -558,6 +575,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         },
         undefined,
         expectedRoundId,
+        null,
       );
       if (!updated) return false;
       scheduleDeadline(lobbyId, publicLobby, "VOTING", votingEndsAt);
@@ -1095,6 +1113,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             null,
             undefined,
             roundId,
+            null,
           );
           if (!updated) {
             const latest = await read();
@@ -1331,8 +1350,13 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             message: "Both debaters must be ready before starting the round.",
           });
 
+        const startedAt = new Date();
+        const turns = {
+          startedAt: startedAt.toISOString(),
+          turnSeconds: request.body.turnSeconds ?? DEFAULT_TURN_SECONDS,
+        };
         const roundEndsAt = request.body.durationSeconds
-          ? new Date(Date.now() + request.body.durationSeconds * 1000)
+          ? new Date(startedAt.getTime() + request.body.durationSeconds * 1000)
           : null;
         const updated = isPublicLobby
           ? await options.publicLobbyState.updateState(
@@ -1343,6 +1367,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
               null,
               randomUUID(),
               currentRoundId,
+              turns,
             )
           : await options.privateLobbies.updateState(
               lobbyId,
@@ -1352,6 +1377,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
               null,
               randomUUID(),
               currentRoundId,
+              turns,
             );
         if (!updated) {
           const latest = isPublicLobby
@@ -1530,7 +1556,8 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         });
       }
 
-      const participantIdentity = await newParticipantIdentity(request);
+      const { identity: participantIdentity, avatar } =
+        await newParticipant(request);
       const role = request.body.intent satisfies DebateRole;
       const sideIndex =
         request.body.intent === "debater" ? request.body.sideIndex : null;
@@ -1542,6 +1569,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         sideIndex,
         undefined,
         lobby.state !== "VOTING",
+        avatar,
       );
 
       if ("unavailable" in allocationResult) {
@@ -1568,6 +1596,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         sideIndex: allocationResult.sideIndex,
         isCreator: participantIdentity === lobby.creatorIdentity,
         hostIdentity: lobby.creatorIdentity,
+        avatar,
         livekitUrl: options.livekitPublicUrl,
         token: allocationResult.token,
       });
@@ -1586,7 +1615,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
       },
     },
     async (request, reply) => {
-      const identity = await newParticipantIdentity(request);
+      const { identity, avatar } = await newParticipant(request);
       const { name, sides, category, tags, visibility, displayName, intent } =
         request.body;
       if (
@@ -1626,6 +1655,9 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           intent,
           displayName,
           sideIndex,
+          undefined,
+          true,
+          avatar,
         );
       } catch (error) {
         await options.privateLobbies.delete(lobby.id);
@@ -1651,6 +1683,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         sideIndex: allocationResult.sideIndex,
         isCreator: true,
         hostIdentity: identity,
+        avatar,
         joinCode:
           "code" in lobby && typeof lobby.code === "string"
             ? lobby.code
@@ -1732,7 +1765,8 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             if (state === "EMPTY") state = "WAITING";
           }
 
-          let participantIdentity = await newParticipantIdentity(request);
+          const participant = await newParticipant(request);
+          let participantIdentity = participant.identity;
           if (request.body.previousToken) {
             const verifiedIdentity =
               await options.livekit.verifyParticipantToken(
@@ -1747,6 +1781,10 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             }
             participantIdentity = verifiedIdentity;
           }
+          const avatar =
+            participantIdentity === participant.accountId
+              ? participant.avatar
+              : null;
           if (
             state !== "WAITING" &&
             (request.body.previousToken || request.body.intent === "debater")
@@ -1768,6 +1806,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             request.body.intent === "debater" ? request.body.sideIndex : null,
             request.body.previousToken ? participantIdentity : undefined,
             state !== "VOTING",
+            avatar,
           );
           if ("unavailable" in allocationResult) {
             if (request.body.intent === "spectator") {
@@ -1805,6 +1844,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
 
           return {
             sessionId,
+            avatar,
             voteEligible:
               request.body.intent === "spectator" && state !== "VOTING",
             lobbyId,
@@ -1896,6 +1936,8 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
               : null,
             state: lobby?.state ?? "WAITING",
             roundEndsAt: lobby?.roundEndsAt?.toISOString() ?? null,
+            turns: lobby?.turns ?? null,
+            serverTime: Date.now(),
             participants: [
               ...new Map(
                 participants.map((participant) => [
@@ -2002,6 +2044,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           message,
           senderIdentity: identity,
           senderName: participant.displayName,
+          senderAvatar: participant.avatar ?? null,
           timestamp: Date.now(),
         };
         try {
@@ -2015,8 +2058,190 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             message: "Message could not be sent. Try again.",
           });
         }
+        messages.set(chatMessage.id, { roomName, value: chatMessage });
+        if (messages.size > 10_000) {
+          const oldest = messages.keys().next().value;
+          if (oldest) messages.delete(oldest);
+        }
         return chatMessage;
       }),
+  );
+
+  const lastReactionAt = new Map<string, number>();
+  function allowReaction(key: string, now: number) {
+    const previous = lastReactionAt.get(key);
+    if (previous !== undefined && now - previous < REACTION_INTERVAL_MS)
+      return false;
+    if (lastReactionAt.size > 10_000) {
+      for (const [entry, at] of lastReactionAt)
+        if (now - at >= REACTION_INTERVAL_MS) lastReactionAt.delete(entry);
+    }
+    lastReactionAt.set(key, now);
+    return true;
+  }
+
+  app.post(
+    topicContracts.sendReaction.path,
+    {
+      schema: {
+        params: topicContracts.sendReaction.params,
+        body: topicContracts.sendReaction.body,
+        response: {
+          200: topicContracts.sendReaction.response,
+          ...topicContracts.sendReaction.errors,
+        },
+      },
+    },
+    async (request, reply) => {
+      const topic = await resolveTopic(request.params.topicId);
+      if (!topic) return reply.code(404).send({ message: "Topic not found" });
+
+      const { emoji, lobbyId, token } = request.body;
+      if (lobbyId !== topic.id) {
+        return reply.code(404).send({ message: "Lobby not found" });
+      }
+      const roomName = await publicSessions.roomName(lobbyId);
+      const identity = await options.livekit.verifyParticipantToken(
+        token,
+        roomName,
+      );
+      if (!identity) {
+        return reply.code(401).send({
+          message: "Your room session expired. Rejoin the lobby.",
+        });
+      }
+
+      let participant;
+      try {
+        participant = (await options.livekit.listParticipants(roomName)).find(
+          (candidate) => candidate.identity === identity,
+        );
+      } catch {
+        return reply.code(503).send({
+          message: "Reactions are temporarily unavailable. Try again.",
+        });
+      }
+      if (participant?.role !== "spectator") {
+        return reply.code(403).send({
+          message: "Only spectators in this lobby can send reactions.",
+        });
+      }
+      if (!allowReaction(`${roomName}:${identity}`, Date.now())) {
+        return reply
+          .code(429)
+          .send({ message: "You can send one reaction per second." });
+      }
+
+      const reaction = { id: randomUUID(), emoji, senderIdentity: identity };
+      try {
+        await options.livekit.broadcastData(
+          roomName,
+          new TextEncoder().encode(JSON.stringify(reaction)),
+          REACTION_DATA_TOPIC,
+        );
+      } catch {
+        return reply.code(503).send({
+          message: "Your reaction could not be sent. Try again.",
+        });
+      }
+      return reaction;
+    },
+  );
+
+  app.post(
+    topicContracts.updateChatMessage.path,
+    {
+      errorHandler(error, _request, reply) {
+        if (error.validation)
+          return reply.code(400).send({
+            message:
+              "Enter a valid message of 1–500 characters and a valid lobby session.",
+          });
+        throw error;
+      },
+      schema: {
+        params: topicContracts.updateChatMessage.params,
+        body: topicContracts.updateChatMessage.body,
+        response: {
+          200: topicContracts.updateChatMessage.response,
+          ...topicContracts.updateChatMessage.errors,
+        },
+      },
+    },
+    async (request, reply) => {
+      const topic = await resolveTopic(request.params.topicId);
+      const { lobbyId, token, action, message } = request.body;
+      if (!topic || topic.id !== lobbyId)
+        return reply.code(404).send({ message: "Lobby not found" });
+      const roomName = await publicSessions.roomName(lobbyId);
+      const identity = await options.livekit.verifyParticipantToken(
+        token,
+        roomName,
+      );
+      if (!identity)
+        return reply
+          .code(401)
+          .send({ message: "Your room session expired. Rejoin the lobby." });
+      try {
+        const active = await options.livekit.listParticipants(roomName);
+        if (!active.some((participant) => participant.identity === identity)) {
+          return reply.code(403).send({
+            message: "You must be in this lobby to change a message.",
+          });
+        }
+      } catch {
+        return reply.code(503).send({
+          message: "The message service is temporarily unavailable. Try again.",
+        });
+      }
+      const stored = messages.get(request.params.messageId);
+      if (!stored || stored.roomName !== roomName || stored.value.deleted) {
+        return reply
+          .code(404)
+          .send({ message: "This message is no longer available." });
+      }
+      if (stored.value.senderIdentity !== identity) {
+        return reply
+          .code(403)
+          .send({ message: "You can only change your own messages." });
+      }
+      if (mutations.has(stored.value.id)) {
+        return reply
+          .code(409)
+          .send({ message: "This message is being updated. Try again." });
+      }
+      if (action === "edit") {
+        if (!message)
+          return reply.code(400).send({ message: "Enter a message." });
+        const policy = options.chatPolicy.check(roomName, identity, message);
+        if (!policy.allowed)
+          return reply
+            .code(policy.code === "RATE_LIMITED" ? 429 : 400)
+            .send({ message: policy.message });
+      }
+      const updated: ChatMessage = {
+        ...stored.value,
+        message: action === "delete" ? "[deleted]" : message!,
+        revision: (stored.value.revision ?? 0) + 1,
+        ...(action === "delete" ? { deleted: true } : { edited: true }),
+      };
+      mutations.add(updated.id);
+      try {
+        await options.livekit.broadcastData(
+          roomName,
+          new TextEncoder().encode(JSON.stringify(updated)),
+          CHAT_DATA_TOPIC,
+        );
+        stored.value = updated;
+        return updated;
+      } catch {
+        return reply
+          .code(503)
+          .send({ message: "Message could not be updated. Try again." });
+      } finally {
+        mutations.delete(updated.id);
+      }
+    },
   );
 
   app.post(

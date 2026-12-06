@@ -8,9 +8,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { updateAvatarBodySchema } from "@impromptu/api/contracts";
 
 import AccountPage, { clientAction, clientLoader } from "./account";
 
@@ -169,6 +172,63 @@ describe("Account page", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/logout",
       expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("picks and saves an avatar that then shows beside the account name", async () => {
+    let currentAccount: typeof account & {
+      avatar?: { icon: string; color: string } | null;
+    } = { ...account, avatar: null };
+    fetchMock.mockImplementation(async (input, init) => {
+      if (input === "/api/account/avatar" && init?.method === "PUT") {
+        currentAccount = {
+          ...currentAccount,
+          avatar: updateAvatarBodySchema.parse(
+            JSON.parse(typeof init.body === "string" ? init.body : "null"),
+          ),
+        };
+        return jsonResponse(200, { account: currentAccount });
+      }
+      return loadedAccountResponse(input, currentAccount);
+    });
+    renderAccount();
+
+    const icons = within(
+      await screen.findByRole("group", { name: "Icon" }),
+    ).getAllByRole("radio");
+    expect(icons).toHaveLength(12);
+    expect(
+      within(screen.getByRole("group", { name: "Color" })).getAllByRole(
+        "radio",
+      ),
+    ).toHaveLength(8);
+    const save = screen.getByRole("button", { name: "Save avatar" });
+    expect(save).toBeDisabled();
+    const headerLink = screen.getByRole("link", { name: "Ada Lovelace" });
+    expect(headerLink.querySelector("[data-avatar]")).toHaveAttribute(
+      "data-avatar",
+      "default",
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "Rocket" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Violet" }));
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+
+    expect(await screen.findByText("Avatar saved.")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/account/avatar",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ icon: "rocket", color: "violet" }),
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("link", { name: "Ada Lovelace" })
+          .querySelector("[data-avatar]"),
+      ).toHaveAttribute("data-avatar", "rocket:violet"),
     );
   });
 

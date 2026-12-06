@@ -68,6 +68,7 @@ export function createPostgresPrivateLobbyStore(
       voting,
       roundId,
       expectedRoundId,
+      turns,
     ) {
       const updated = await orm.em.fork().nativeUpdate(
         PrivateLobbyEntity,
@@ -83,6 +84,7 @@ export function createPostgresPrivateLobbyStore(
           ...(roundId !== undefined ? { roundId } : {}),
           ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
           ...(voting !== undefined ? { voting } : {}),
+          ...(turns !== undefined ? { turns } : {}),
         },
       );
       return updated > 0;
@@ -138,6 +140,7 @@ function toRecord(entity: PrivateLobbyEntity): PrivateLobbyRecord {
     roundId: entity.roundId,
     currentPrompt: entity.currentPrompt,
     roundEndsAt: entity.roundEndsAt,
+    turns: entity.turns,
     voting: entity.voting,
     codeHash: entity.codeHash,
     creatorIdentity: entity.creatorIdentity,

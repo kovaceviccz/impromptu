@@ -87,3 +87,21 @@ starting the new app container. A migration failure stops the deployment.
 More detailed project documentation is available at:
 
 https://kovaceviccz.github.io/impromptu/docs/
+
+## Personal preparation
+
+Open **Preparation** from the header or the debate chat to manage notes and an
+evidence library. Signed-in users save to their account in PostgreSQL; the same
+account can load the library from another browser or device. Guests save only in
+browser local storage. Existing guest entries can be explicitly imported into
+the signed-in account; they are never uploaded automatically.
+
+Notes save as you type. Wait for **Saved to your account** before closing the
+panel. Concurrent changes from another device produce a conflict message instead
+of overwriting saved work. Copy any unsaved changes before choosing **Reload
+saved version**. Closing with unsaved changes asks for confirmation.
+
+Account storage requires migration `Migration20261202000000`. The production
+server uses the PostgreSQL store and the normal deployment migration workflow.
+Test servers built with the default in-memory stores do not retain account
+libraries after the process restarts.

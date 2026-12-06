@@ -85,6 +85,8 @@ it("coalesces change events while a slow topic refresh is in flight", async () =
   await screen.findByRole("heading", {
     name: "Choose a topic and side to debate",
   });
+  // The heading can appear before the effect that subscribes has run.
+  await waitFor(() => expect(EventSource).toHaveBeenCalledOnce());
   act(() => {
     for (let i = 0; i < 5; i++) source.dispatchEvent(new Event("changed"));
   });

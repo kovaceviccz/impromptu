@@ -1,3 +1,11 @@
+import { preparationContracts } from "./preparation/contract.js";
+export {
+  preparationCollectionSchema,
+  preparationNoteSchema,
+  preparationEvidenceSchema,
+  type PreparationKind,
+  type PreparationCollection,
+} from "./preparation/contract.js";
 import { accountContracts } from "./accounts/contract.js";
 import { healthContract } from "./health/contract.js";
 import { topicContracts } from "./topics/contract.js";
@@ -11,6 +19,8 @@ export {
   loginBodySchema,
   registerBodySchema,
   updateAccountBodySchema,
+  updateAvatarBodySchema,
+  type UpdateAvatarInput,
   type Account,
   type AccountStatistics,
   type FormError,
@@ -18,11 +28,31 @@ export {
   type RegisterInput,
   type UpdateAccountInput,
 } from "./accounts/contract.js";
+export {
+  AVATAR_ATTRIBUTE,
+  avatarColors,
+  avatarIcons,
+  parseAvatar,
+  type Avatar,
+  type AvatarColor,
+  type AvatarIcon,
+} from "./accounts/avatar.js";
+export {
+  speakingTurnAt,
+  turnLengthOptions,
+  DEFAULT_TURN_SECONDS,
+  type SpeakingTurn,
+  type SpeakingTurns,
+} from "./topics/turns.js";
 export { type LobbyState } from "./lobbies/contract.js";
 export { type CompletedRound } from "./lobbies/history.js";
 export {
   errorSchema,
   chatMessageSchema,
+  reactionEmojis,
+  reactionSchema,
+  type Reaction,
+  type ReactionEmoji,
   joinBodySchema,
   joinResultSchema,
   lobbyCreateBodySchema,
@@ -62,5 +92,6 @@ export const PRODUCT = {
 export const apiContract = {
   health: healthContract,
   ...accountContracts,
+  ...preparationContracts,
   ...topicContracts,
 } as const;

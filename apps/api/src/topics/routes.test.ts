@@ -181,6 +181,252 @@ describe("API contracts", () => {
     expect(response.json().participantIdentity).toBe(created.account.id);
   });
 
+  it("edits and deletes only owned messages and broadcasts moderated revisions", async () => {
+    const { active, broadcasts, gateway } = fakeLiveKit();
+    active.set(
+      "debate-dream-cheating",
+      ["alice", "bob"].map((identity) => ({
+        displayName: identity,
+        identity,
+        role: "spectator" as const,
+        sideIndex: null,
+      })),
+    );
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original argument",
+      },
+    });
+    const id = created.json().id;
+    async function change(token: string, action: string, message?: string) {
+      return app.inject({
+        method: "POST",
+        url: `/api/topics/dream-cheating/chat/${id}`,
+        payload: {
+          lobbyId: "dream-cheating",
+          token,
+          action,
+          ...(message === undefined ? {} : { message }),
+        },
+      });
+    }
+    expect((await change("bob", "edit", "Stolen")).statusCode).toBe(403);
+    expect((await change("bob", "delete")).statusCode).toBe(403);
+    expect((await change("absent", "delete")).statusCode).toBe(403);
+    expect((await change("alice", "edit", "f.u.c.k")).statusCode).toBe(400);
+    expect((await change("alice", "edit", " ")).statusCode).toBe(400);
+    expect(broadcasts).toHaveLength(1);
+    const edited = await change("alice", "edit", "Corrected argument");
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json()).toMatchObject({
+      id,
+      message: "Corrected argument",
+      revision: 1,
+      edited: true,
+      senderIdentity: "alice",
+    });
+    expect(JSON.parse(new TextDecoder().decode(broadcasts[1]!.data))).toEqual(
+      edited.json(),
+    );
+    const deleted = await change("alice", "delete");
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toMatchObject({ id, revision: 2, deleted: true });
+    expect(JSON.parse(new TextDecoder().decode(broadcasts[2]!.data))).toEqual(
+      deleted.json(),
+    );
+    expect((await change("alice", "edit", "Resurrect")).statusCode).toBe(404);
+    expect(broadcasts).toHaveLength(3);
+  });
+
+  it("rejects expired sessions, wrong lobbies, missing messages, and oversized edits", async () => {
+    const { active, broadcasts, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original",
+      },
+    });
+    const url = `/api/topics/dream-cheating/chat/${created.json().id}`;
+    const payload = {
+      lobbyId: "dream-cheating",
+      token: "alice",
+      action: "edit",
+      message: "Correction",
+    };
+    const verify = vi.spyOn(gateway, "verifyParticipantToken");
+    verify.mockResolvedValueOnce(undefined);
+    expect(
+      (await app.inject({ method: "POST", url, payload })).statusCode,
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: { ...payload, lobbyId: "another-room" },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/topics/dream-cheating/chat/00000000-0000-4000-8000-000000000001",
+          payload,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: { ...payload, message: "x".repeat(501) },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(broadcasts).toHaveLength(1);
+    const accepted = await app.inject({ method: "POST", url, payload });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({
+      revision: 1,
+      message: "Correction",
+    });
+  });
+
+  it("serializes concurrent edits and deletion of the same message", async () => {
+    const { active, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original",
+      },
+    });
+    const url = `/api/topics/dream-cheating/chat/${created.json().id}`;
+    let signalStarted!: () => void;
+    let signalRelease!: () => void;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      signalRelease = resolve;
+    });
+    vi.spyOn(gateway, "broadcastData").mockImplementationOnce(async () => {
+      signalStarted();
+      await release;
+    });
+    const editing = app
+      .inject({
+        method: "POST",
+        url,
+        payload: {
+          lobbyId: "dream-cheating",
+          token: "alice",
+          action: "edit",
+          message: "Correction",
+        },
+      })
+      .then((response) => response);
+    await started;
+    try {
+      const collision = await app.inject({
+        method: "POST",
+        url,
+        payload: {
+          lobbyId: "dream-cheating",
+          token: "alice",
+          action: "delete",
+        },
+      });
+      expect(collision.statusCode).toBe(409);
+    } finally {
+      signalRelease();
+    }
+    expect((await editing).json()).toMatchObject({ revision: 1 });
+    const deleted = await app.inject({
+      method: "POST",
+      url,
+      payload: { lobbyId: "dream-cheating", token: "alice", action: "delete" },
+    });
+    expect(deleted.json()).toMatchObject({ revision: 2, deleted: true });
+  });
+
+  it("keeps the prior message when broadcasting an edit fails", async () => {
+    const { active, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/chat",
+      payload: {
+        lobbyId: "dream-cheating",
+        token: "alice",
+        message: "Original",
+      },
+    });
+    const broadcast = vi
+      .spyOn(gateway, "broadcastData")
+      .mockRejectedValueOnce(new Error("offline"));
+    const url = `/api/topics/dream-cheating/chat/${created.json().id}`;
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url,
+          payload: {
+            lobbyId: "dream-cheating",
+            token: "alice",
+            action: "edit",
+            message: "Changed",
+          },
+        })
+      ).statusCode,
+    ).toBe(503);
+    const deleted = await app.inject({
+      method: "POST",
+      url,
+      payload: { lobbyId: "dream-cheating", token: "alice", action: "delete" },
+    });
+    expect(deleted.json()).toMatchObject({ revision: 1, deleted: true });
+    broadcast.mockRestore();
+  });
+
   it("moderates authenticated spectator chat before broadcasting it", async () => {
     const { active, broadcasts, gateway } = fakeLiveKit();
     active.set("debate-dream-cheating", [
@@ -288,6 +534,93 @@ describe("API contracts", () => {
     });
     expect(absent.statusCode).toBe(403);
     expect(broadcasts).toHaveLength(1);
+  });
+
+  it("attaches the sender's avatar to chat messages, or none for guests", async () => {
+    const { active, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        avatar: { icon: "cat", color: "amber" },
+        displayName: "Alice",
+        identity: "alice-id",
+        role: "spectator",
+        sideIndex: null,
+      },
+      {
+        displayName: "Guest",
+        identity: "guest-id",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const contract = apiContract.sendChatMessage;
+    const url = contract.path.replace(":topicId", "dream-cheating");
+    const send = (token: string, message: string) =>
+      app.inject({
+        method: contract.method,
+        url,
+        payload: { lobbyId: "dream-cheating", message, token },
+      });
+
+    expect((await send("alice-id", "Signed in")).json()).toMatchObject({
+      senderAvatar: { icon: "cat", color: "amber" },
+    });
+    expect((await send("guest-id", "Guest here")).json()).toMatchObject({
+      senderAvatar: null,
+    });
+  });
+
+  it("broadcasts spectator reactions to the lobby at most once per second", async () => {
+    const { active, broadcasts, gateway } = fakeLiveKit();
+    active.set("debate-dream-cheating", [
+      {
+        displayName: "Alice",
+        identity: "alice-id",
+        role: "spectator",
+        sideIndex: null,
+      },
+      {
+        displayName: "Debater",
+        identity: "debater-id",
+        role: "debater",
+        sideIndex: 0,
+      },
+    ]);
+    const app = await testApp(gateway);
+    const contract = apiContract.sendReaction;
+    const url = contract.path.replace(":topicId", "dream-cheating");
+    const react = (token: string, emoji: string) =>
+      app.inject({
+        method: contract.method,
+        url,
+        payload: { lobbyId: "dream-cheating", emoji, token },
+      });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+
+    const accepted = await react("alice-id", "👏");
+    expect(accepted.statusCode).toBe(200);
+    const reaction = contract.response.parse(accepted.json());
+    expect(reaction).toMatchObject({ emoji: "👏", senderIdentity: "alice-id" });
+    expect(broadcasts).toHaveLength(1);
+    expect(broadcasts[0]).toMatchObject({
+      roomName: "debate-dream-cheating",
+      topic: "impromptu.reaction",
+    });
+    expect(JSON.parse(new TextDecoder().decode(broadcasts[0]!.data))).toEqual(
+      reaction,
+    );
+
+    clock.mockReturnValue(1_000_999);
+    expect((await react("alice-id", "🔥")).statusCode).toBe(429);
+    clock.mockReturnValue(1_001_000);
+    expect((await react("alice-id", "🔥")).statusCode).toBe(200);
+    expect(broadcasts).toHaveLength(2);
+
+    expect((await react("debater-id", "😂")).statusCode).toBe(403);
+    expect((await react("absent-id", "😂")).statusCode).toBe(403);
+    expect((await react("alice-id", "💩")).statusCode).toBe(400);
+    expect(broadcasts).toHaveLength(2);
   });
 
   it("creates one lobby per new topic and keeps private topics out of public discovery", async () => {
@@ -1082,6 +1415,24 @@ describe("API contracts", () => {
     }
   });
 
+  it("reopens a side when its debater closes the page without leaving", async () => {
+    const { gateway } = fakeLiveKit();
+    const app = await testApp(gateway);
+    const join = (displayName: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/topics/dream-cheating/join",
+        payload: { ...debaterInput, displayName },
+      });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+
+    expect((await join("Closed the tab")).statusCode).toBe(200);
+    clock.mockReturnValue(1_029_999);
+    expect((await join("Too early")).statusCode).toBe(409);
+    clock.mockReturnValue(1_030_000);
+    expect((await join("Next debater")).statusCode).toBe(200);
+  });
+
   it("releases a pending debater reservation when its participant leaves", async () => {
     const { gateway } = fakeLiveKit();
     const privateLobbies = createMemoryPrivateLobbyStore();
@@ -1296,6 +1647,32 @@ describe("API contracts", () => {
 });
 
 describe("LiveKit grants", () => {
+  it("carries a signed-in user's avatar alongside their side", async () => {
+    const apiKey = "test-key";
+    const apiSecret = "a-test-secret-that-is-at-least-32-characters";
+    const gateway = createLiveKitGateway({
+      apiKey,
+      apiSecret,
+      apiUrl: "http://localhost:7880",
+      tokenTtlSeconds: 60,
+    });
+
+    const token = await gateway.issueToken({
+      displayName: "Ada",
+      identity: "debater-id",
+      role: "debater",
+      roomName: "debate-dream-cheating",
+      sideIndex: 1,
+      avatar: { icon: "rocket", color: "violet" },
+    });
+    const claims = await new TokenVerifier(apiKey, apiSecret).verify(token);
+
+    expect(claims.attributes).toEqual({
+      "debate.side": "1",
+      "profile.avatar": "rocket:violet",
+    });
+  });
+
   it("mints a spectator token that cannot publish", async () => {
     const apiKey = "test-key";
     const apiSecret = "a-test-secret-that-is-at-least-32-characters";
@@ -1534,6 +1911,100 @@ describe("ending rounds", () => {
         })
       ).statusCode,
     ).toBe(409);
+  });
+
+  it("starts alternating speaking turns that every participant can follow", async () => {
+    const { app, store, active } = await activeLobby();
+    await store.updateState(lobbyId, "DEBATE_IN_PROGRESS", "WAITING");
+    active.set(`debate-${lobbyId}`, [
+      {
+        identity: creatorIdentity,
+        displayName: "Creator",
+        role: "spectator",
+        sideIndex: null,
+      },
+      {
+        identity: "side-0",
+        displayName: "First",
+        role: "debater",
+        sideIndex: 0,
+      },
+      {
+        identity: "side-1",
+        displayName: "Second",
+        role: "debater",
+        sideIndex: 1,
+      },
+    ]);
+    await readyDebaters(app, "dream-cheating", lobbyId, creatorIdentity);
+    const before = Date.now();
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/topics/dream-cheating/start",
+          payload: {
+            lobbyId,
+            token: creatorIdentity,
+            turnSeconds: 45,
+            roundId: "00000000-0000-4000-8000-000000000008",
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    for (const token of [creatorIdentity, "side-0", "side-1"]) {
+      const status = apiContract.roomParticipants.response.parse(
+        (
+          await app.inject({
+            method: "POST",
+            url: "/api/topics/dream-cheating/participants",
+            payload: { lobbyId, token },
+          })
+        ).json(),
+      );
+      expect(status.turns?.turnSeconds).toBe(45);
+      expect(Date.parse(status.turns!.startedAt)).toBeGreaterThanOrEqual(
+        before,
+      );
+      expect(status.serverTime).toBeGreaterThanOrEqual(before);
+    }
+  });
+
+  it("uses one-minute speaking turns when none is chosen", async () => {
+    const { app, store, active } = await activeLobby();
+    await store.updateState(lobbyId, "DEBATE_IN_PROGRESS", "WAITING");
+    active.set(`debate-${lobbyId}`, [
+      {
+        identity: creatorIdentity,
+        displayName: "Creator",
+        role: "debater",
+        sideIndex: 0,
+      },
+      {
+        identity: "side-1",
+        displayName: "Second",
+        role: "debater",
+        sideIndex: 1,
+      },
+    ]);
+    active.get(`debate-${lobbyId}`)!.push({
+      identity: "viewer",
+      displayName: "Viewer",
+      role: "spectator",
+      sideIndex: null,
+    });
+    await readyDebaters(app, "dream-cheating", lobbyId, creatorIdentity);
+    await app.inject({
+      method: "POST",
+      url: "/api/topics/dream-cheating/start",
+      payload: {
+        lobbyId,
+        token: creatorIdentity,
+        roundId: "00000000-0000-4000-8000-000000000008",
+      },
+    });
+    expect((await store.findById(lobbyId))?.turns?.turnSeconds).toBe(60);
   });
 
   it("allows only the creator and rejects concurrent and repeated requests", async () => {
@@ -2300,6 +2771,7 @@ describe.each(["starter", "public", "private"] as const)(
         state: "WAITING",
         roundEndsAt: null,
         voting: null,
+        turns: null,
       });
       const retry = await prepare();
       expect(retry.statusCode).toBe(200);
@@ -3071,6 +3543,7 @@ describe("built-in public room sessions", () => {
     for (const [action, extra] of [
       ["start", { roundId: null }],
       ["readiness", { roundId: null, version: roundId, ready: true }],
+      ["reaction", { emoji: "👏" }],
       ["end-round", { roundId }],
       ["prepare-next-round", { roundId }],
       [

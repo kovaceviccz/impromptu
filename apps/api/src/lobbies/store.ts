@@ -1,6 +1,7 @@
 import type { RoundPrompt } from "../topics/contract.js";
 import { recordVote, type Voting } from "./voting.js";
 import type { LobbyState } from "./contract.js";
+import type { SpeakingTurns } from "../topics/turns.js";
 import type { LobbyTag, TopicCategory } from "../topics/contract.js";
 
 export class DuplicateLobbyCodeError extends Error {}
@@ -19,6 +20,7 @@ export type PrivateLobbyRecord = {
   roundId?: string | null;
   currentPrompt?: RoundPrompt | null;
   roundEndsAt?: Date | null;
+  turns?: SpeakingTurns | null;
   voting?: Voting | null;
   codeHash: string | null;
   creatorIdentity: string;
@@ -46,6 +48,7 @@ export interface PrivateLobbyStore {
     voting?: Voting | null,
     roundId?: string,
     expectedRoundId?: string | null,
+    turns?: SpeakingTurns | null,
   ): Promise<boolean>;
   delete(id: string): Promise<void>;
   dueRounds(now: Date): Promise<PrivateLobbyRecord[]>;
@@ -125,6 +128,7 @@ export function createMemoryPrivateLobbyStore(
       voting,
       roundId,
       expectedRoundId,
+      turns,
     ) {
       const lobby = lobbies.get(id);
       if (
@@ -140,6 +144,7 @@ export function createMemoryPrivateLobbyStore(
         ...(roundId !== undefined ? { roundId } : {}),
         ...(roundEndsAt !== undefined ? { roundEndsAt } : {}),
         ...(voting !== undefined ? { voting } : {}),
+        ...(turns !== undefined ? { turns } : {}),
       });
       return true;
     },

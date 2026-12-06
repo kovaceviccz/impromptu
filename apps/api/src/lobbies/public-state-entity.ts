@@ -3,6 +3,7 @@ import type { Voting } from "./voting.js";
 import { EntitySchema } from "@mikro-orm/core";
 
 import type { LobbyState } from "./contract.js";
+import type { SpeakingTurns } from "../topics/turns.js";
 
 export class PublicLobbyStateEntity {
   topicId!: string;
@@ -13,6 +14,7 @@ export class PublicLobbyStateEntity {
   roundId!: string | null;
   currentPrompt!: RoundPrompt | null;
   roundEndsAt!: Date | null;
+  turns!: SpeakingTurns | null;
   voting!: Voting | null;
 }
 
@@ -49,6 +51,7 @@ export const PublicLobbyStateSchema = new EntitySchema<PublicLobbyStateEntity>({
     voting: { type: "json", columnType: "jsonb", nullable: true },
     roundId: { type: "uuid", fieldName: "round_id", nullable: true },
     roundEndsAt: { type: Date, fieldName: "round_ends_at", nullable: true },
+    turns: { type: "json", columnType: "jsonb", nullable: true },
     state: {
       type: "string",
       columnType: "text",
