@@ -214,6 +214,7 @@ test("live private topic code and malformed topic IDs behave safely", async ({
     await page
       .getByLabel("Opposing position")
       .fill("No: accountability matters");
+    await page.getByLabel("Visibility").selectOption("private");
     await page.getByLabel("Creator display name").fill("Private demo host");
     await page.getByLabel("Join as").selectOption("spectator");
     const creation = page.waitForResponse(
