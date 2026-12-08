@@ -57,6 +57,7 @@ export const lobbyParticipantSchema = z.strictObject({
 });
 
 export const topicStatusSchema = z.strictObject({
+  state: lobbyStateSchema.optional(),
   id: z.string().min(1),
   title: z.string().min(1),
   sides: z.tuple([z.string().min(1), z.string().min(1)]),

@@ -516,7 +516,7 @@ function DebateVideos({
           participant !== undefined &&
           isSourceOff(participant, Track.Source.Microphone);
 
-        const isSpeaking = speakingSide === slot;
+        const isSpeaking = participant !== undefined && speakingSide === slot;
 
         return (
           <article
@@ -539,22 +539,23 @@ function DebateVideos({
                   : "")
               }
             >
-              {isSpeaking ? (
-                <Badge className="absolute top-3 right-3 z-20 h-auto rounded-md bg-amber-400 px-2 py-1 text-sm font-semibold text-amber-950">
-                  <MicIcon aria-hidden="true" />
-                  Speaking
-                </Badge>
-              ) : null}
               {label ? (
-                <figcaption className="absolute top-3 left-3 z-20 flex items-center gap-1.5">
+                <figcaption className="absolute top-3 right-12 left-3 z-20 flex min-w-0 flex-wrap items-center gap-1.5">
                   <Badge
                     className={
-                      "h-auto rounded-md px-2 py-1 text-sm " +
+                      "h-auto max-w-full rounded-md px-2 py-1 text-sm " +
                       sideHeaderTints[slot]
                     }
+                    title={label}
                   >
-                    {label}
+                    <span className="truncate">{label}</span>
                   </Badge>
+                  {isSpeaking ? (
+                    <Badge className="h-auto max-w-full rounded-md bg-amber-400 px-2 py-1 text-sm font-semibold text-amber-950">
+                      <MicIcon aria-hidden="true" />
+                      Speaking
+                    </Badge>
+                  ) : null}
                   {micMuted ? (
                     <Badge
                       className="bg-neutral-900/80 text-white"
@@ -585,7 +586,9 @@ function DebateVideos({
               <div className="relative flex size-full items-center justify-center">
                 {!participant ? (
                   <p className="px-3 text-center text-sm text-neutral-300">
-                    Side available
+                    {join.state === "WAITING"
+                      ? "Side available"
+                      : "Debater disconnected"}
                   </p>
                 ) : cameraOff ? (
                   <CameraOffPlaceholder
@@ -2166,6 +2169,15 @@ function LeaveButton({
       forgetRoom(join.topicId);
       await navigate("/");
     } catch (cause) {
+      // The last debater's departure may close the session before this request arrives.
+      if (
+        cause instanceof ApiError &&
+        (cause.status === 401 || cause.status === 404)
+      ) {
+        forgetRoom(join.topicId);
+        await navigate("/");
+        return;
+      }
       if (onPrivateLobbyNotFound(cause)) return;
       onLeaving(false);
       setSubmitting(false);

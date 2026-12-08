@@ -1,3 +1,7 @@
+import {
+  createLobbyRecovery,
+  type RecoveryLobby,
+} from "../lobbies/recovery.js";
 import { createDebaterReadiness } from "../lobbies/readiness.js";
 import { createPublicRoomSessions } from "../lobbies/public-sessions.js";
 import type { ChatMessage } from "./contract.js";
@@ -249,6 +253,17 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     results: options.debateResults,
     livekit: options.livekit,
     onChange: publishPublicChange,
+    onParticipants(lobby, participants) {
+      recovery.observe(
+        {
+          id: lobby.topicId,
+          publicLobby: true,
+          state: lobby.state,
+          roundId: lobby.roundId ?? null,
+        },
+        participants,
+      );
+    },
     async onReset(id, previousRoom) {
       const key = `true:${id}`;
       deadlineVersions.set(key, (deadlineVersions.get(key) ?? 0) + 1);
@@ -1049,6 +1064,70 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     await Promise.all(pendingDeadlines);
   });
 
+  function recoveryLobby(
+    id: string,
+    publicLobby: boolean,
+    lobby: PublicLobbyState | PrivateLobbyRecord,
+  ): RecoveryLobby {
+    return {
+      id,
+      publicLobby,
+      state: lobby.state,
+      roundId: lobby.roundId ?? null,
+    };
+  }
+  async function closeAbandonedLobby(expected: RecoveryLobby) {
+    const { id, publicLobby } = expected;
+    const current = publicLobby
+      ? await options.publicLobbyState.find(id)
+      : await options.privateLobbies.findById(id);
+    if (
+      !current ||
+      current.state !== "DEBATE_IN_PROGRESS" ||
+      (current.roundId ?? null) !== expected.roundId
+    )
+      return;
+    const roomName = await publicSessions.roomName(id);
+    const participants = await options.livekit.listParticipants(roomName);
+    if (participants.some((p) => p.role === "debater")) return;
+    if (participants.length)
+      await options.livekit.broadcastData(
+        roomName,
+        new TextEncoder().encode(JSON.stringify({ type: "lobby-closed" })),
+        "impromptu.lobby",
+      );
+    for (const participant of participants) {
+      await allocation.leave(id, participant.identity);
+      await options.livekit.removeParticipant(roomName, participant.identity);
+    }
+    const key = `${publicLobby}:${id}`;
+    deadlineVersions.set(key, (deadlineVersions.get(key) ?? 0) + 1);
+    clearTimeout(deadlines.get(key));
+    deadlines.delete(key);
+    readiness.clear(id);
+    if (publicLobby) await publicSessions.close(id);
+    else await options.privateLobbies.delete(id);
+    options.chatPolicy.clearRoom(roomName);
+    publishPublicChange();
+  }
+  const recovery = createLobbyRecovery({
+    closeLobby: (lobby) =>
+      publicSessions.run(lobby.id, () => closeAbandonedLobby(lobby)),
+    onError: (err) => app.log.error({ err }, "Could not close abandoned lobby"),
+  });
+  app.addHook("onReady", async () => {
+    for (const lobby of await options.privateLobbies.listAll()) {
+      if (lobby.state !== "DEBATE_IN_PROGRESS") continue;
+      recovery.observe(
+        recoveryLobby(lobby.id, false, lobby),
+        await options.livekit.listParticipants(
+          await publicSessions.roomName(lobby.id),
+        ),
+      );
+    }
+  });
+  app.addHook("onClose", () => recovery.close());
+
   let emptyCheck: Promise<void> | undefined;
   let emptyInterval: ReturnType<typeof setInterval> | undefined;
   function checkEmptyRooms() {
@@ -1066,6 +1145,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
   }
   app.addHook("onReady", async () => {
     await checkEmptyRooms();
+    await recovery.idle();
     emptyInterval = setInterval(() => {
       void checkEmptyRooms();
     }, 1000);
@@ -1707,6 +1787,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           return {
             id: topic.id,
             title: topic.title,
+            state,
             sides: [topic.sides[0], topic.sides[1]] satisfies [string, string],
             category: topic.category ?? "Miscellaneous",
             tags: topic.tags ?? [],
@@ -2175,6 +2256,15 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           const participants = await options.livekit.listParticipants(
             await publicSessions.roomName(lobbyId),
           );
+          if (lobby)
+            recovery.observe(
+              recoveryLobby(
+                lobbyId,
+                !topic.record && lobbyId === topic.id,
+                lobby,
+              ),
+              participants,
+            );
           return {
             readiness:
               lobby?.state === "WAITING"
@@ -2628,6 +2718,18 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           }
           publishPublicChange();
         }
+        const remainingLobby =
+          !topic.record && request.body.lobbyId === topic.id
+            ? await options.publicLobbyState.find(topic.id)
+            : await findLobby(request.body.lobbyId);
+        if (remainingLobby)
+          await closeAbandonedLobby(
+            recoveryLobby(
+              request.body.lobbyId,
+              !topic.record && request.body.lobbyId === topic.id,
+              remainingLobby,
+            ),
+          );
         await refreshPublicTopic(topic);
         return { status: "ok" as const };
       }),

@@ -580,9 +580,11 @@ describe("DebateExperience", () => {
       .getByRole("heading", { name: "Yes: intention still matters" })
       .closest("article");
     expect(firstSide).not.toBeNull();
-    expect(within(firstSide!).getByText("Debater guest")).toHaveClass(
-      "bg-emerald-50/80",
-    );
+    expect(
+      within(firstSide!)
+        .getByText("Debater guest")
+        .closest('[data-slot="badge"]'),
+    ).toHaveClass("bg-emerald-50/80");
     expect(
       within(firstSide!).getByRole("button", {
         name: "Report user: Debater guest",
