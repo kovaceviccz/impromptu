@@ -48,6 +48,9 @@ import {
 } from "@livekit/components-react";
 import {
   ArrowDownIcon,
+  ChevronDownIcon,
+  Settings2Icon,
+  VolumeXIcon,
   LogOutIcon,
   MicIcon,
   MicOffIcon,
@@ -68,6 +71,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -487,10 +491,12 @@ function DebateVideos({
   children,
   join,
   speakingSide,
+  turnTransition = false,
 }: {
   children?: ReactNode;
   join: JoinResult;
   speakingSide?: 0 | 1;
+  turnTransition?: boolean;
 }) {
   const { sides } = join;
   const participants = useRoomParticipants(join);
@@ -533,9 +539,11 @@ function DebateVideos({
             </header>
             <figure
               className={
-                "relative m-0 min-h-0 overflow-hidden bg-neutral-950 text-white transition-shadow duration-300 " +
+                "relative m-0 min-h-0 overflow-hidden bg-neutral-950 text-white " +
                 (isSpeaking
-                  ? "shadow-[inset_0_0_0_4px_var(--color-amber-400)]"
+                  ? slot === 0
+                    ? "ring-2 ring-inset ring-green-400/70"
+                    : "ring-2 ring-inset ring-red-400/70"
                   : "")
               }
             >
@@ -551,9 +559,14 @@ function DebateVideos({
                     <span className="truncate">{label}</span>
                   </Badge>
                   {isSpeaking ? (
-                    <Badge className="h-auto max-w-full rounded-md bg-amber-400 px-2 py-1 text-sm font-semibold text-amber-950">
+                    <Badge
+                      className={
+                        "h-auto min-w-24 max-w-full justify-center rounded-md px-2 py-1 text-sm font-semibold " +
+                        sideHeaderTints[slot]
+                      }
+                    >
                       <MicIcon aria-hidden="true" />
-                      Speaking
+                      {turnTransition ? "Up next" : "Speaking"}
                     </Badge>
                   ) : null}
                   {micMuted ? (
@@ -754,41 +767,62 @@ export function RoomChat({
   }
 
   return (
-    <section className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] bg-background">
-      <div className="grid gap-2 border-b p-2">
-        <div className="flex items-center justify-between gap-2">
+    <section className="grid min-h-72 flex-1 shrink-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-background lg:min-h-0 lg:shrink">
+      <div className="grid gap-2 p-3">
+        <div className="flex items-center justify-between gap-3">
           <span className="text-sm font-semibold">Audience chat</span>
-          <PreparationTools />
-        </div>
-        <details>
-          <summary className="cursor-pointer text-sm">
-            Muted participants ({muted.items.length})
-          </summary>
-          {muted.items.length === 0 && (
-            <p className="text-xs">No participants muted.</p>
-          )}
-          {muted.items.map((item) => (
-            <div
-              className="flex items-center justify-between gap-2"
-              key={item.identity}
-            >
-              <span>{item.name}</span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  muted.save(
-                    muted.items.filter(
-                      (entry) => entry.identity !== item.identity,
-                    ),
-                  )
+          <div className="flex items-center gap-2">
+            <Popover>
+              <PopoverTrigger
+                render={
+                  <Button
+                    title={`Muted participants (${muted.items.length})`}
+                    size="icon"
+                    variant="secondary"
+                  />
                 }
               >
-                Unmute {item.name}
-              </Button>
-            </div>
-          ))}
-        </details>
+                <VolumeXIcon aria-hidden="true" className="size-4" />
+                <span className="sr-only">
+                  Muted participants ({muted.items.length})
+                </span>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                className="w-72 max-w-[calc(100vw-2rem)] gap-3 p-4"
+              >
+                <h3 className="font-medium">Muted participants</h3>
+                {muted.items.length === 0 ? (
+                  <p className="text-muted-foreground">
+                    No participants muted.
+                  </p>
+                ) : null}
+                {muted.items.map((item) => (
+                  <div
+                    className="flex items-center justify-between gap-3"
+                    key={item.identity}
+                  >
+                    <span className="min-w-0 truncate">{item.name}</span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        muted.save(
+                          muted.items.filter(
+                            (entry) => entry.identity !== item.identity,
+                          ),
+                        )
+                      }
+                    >
+                      Unmute {item.name}
+                    </Button>
+                  </div>
+                ))}
+              </PopoverContent>
+            </Popover>
+            <PreparationTools iconOnly />
+          </div>
+        </div>
         {muted.error && <p role="alert">{muted.error}</p>}
         {error && (
           <p role="alert" className="text-sm text-destructive">
@@ -1183,7 +1217,7 @@ function ParticipantStatus({
       />
       {error ? (
         <Alert
-          className="absolute top-full right-0 z-20 mt-2 w-72 bg-background"
+          className="absolute top-full left-0 z-20 mt-2 w-72 max-w-[calc(100vw-2rem)] bg-background sm:right-0 sm:left-auto"
           variant="destructive"
         >
           <AlertDescription>{error}</AlertDescription>
@@ -1215,46 +1249,57 @@ function LobbyStatus({
 }) {
   const connected = useConnectionState() === ConnectionState.Connected;
   const participants = useRoomParticipants(join);
-  const debaterCount = assignDebaters(participants, join).size;
+  const debatersBySide = assignDebaters(participants, join);
+  const debaterCount = debatersBySide.size;
   const isLobbyHost = join.hostIdentity === join.participantIdentity;
 
   if (join.state !== "WAITING") return null;
   const ownReadiness = readiness?.debaters.find(
     (p) => p.identity === join.participantIdentity,
   );
-  const bothReady =
-    readiness?.debaters.length === 2 &&
+  const readinessIsCurrent =
+    readiness !== undefined &&
+    readiness.debaters.length === debaterCount &&
     readiness.debaters.every(
-      (p) =>
-        p.ready &&
-        participants.some(
-          (participant) =>
-            participant.identity === p.identity &&
-            publishes(participant, join) &&
-            sideOf(participant, join) === String(p.sideIndex),
-        ),
+      (p) => debatersBySide.get(p.sideIndex)?.identity === p.identity,
     );
+  const bothReady =
+    readinessIsCurrent &&
+    readiness.debaters.length === 2 &&
+    readiness.debaters.every((p) => p.ready);
   return (
     <div className="mt-3 space-y-3">
-      <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+      <div className="grid gap-1.5 text-sm" aria-live="polite">
         {([0, 1] as const).map((side) => {
           const debater = readiness?.debaters.find((p) => p.sideIndex === side);
           return (
-            <Badge
+            <p
               key={side}
-              variant={debater?.ready ? "default" : "secondary"}
+              className={
+                debater?.ready
+                  ? "font-medium text-primary"
+                  : "text-muted-foreground"
+              }
             >
-              {debater?.displayName ?? `Debater ${side + 1}`}:{" "}
-              {debater?.ready ? "Ready" : "Not ready"}
-            </Badge>
+              {debater
+                ? `${debater.displayName}: ${debater.ready ? "Ready" : "Not ready"}`
+                : `Waiting for a debater: ${join.sides[side]}`}
+            </p>
           );
         })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
         {join.role === "debater" ? (
           <Button
             type="button"
-            variant="outline"
+            variant={ownReadiness?.ready ? "secondary" : "default"}
             aria-pressed={ownReadiness?.ready ?? false}
-            disabled={!connected || !ownReadiness || changingReadiness}
+            disabled={
+              !connected ||
+              !ownReadiness ||
+              !readinessIsCurrent ||
+              changingReadiness
+            }
             onClick={() => onReady(!ownReadiness?.ready)}
           >
             {changingReadiness
@@ -1264,29 +1309,29 @@ function LobbyStatus({
                 : "Ready"}
           </Button>
         ) : null}
+        {isLobbyHost ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={
+                !connected ||
+                starting ||
+                changingReadiness ||
+                debaterCount !== 2 ||
+                !bothReady
+              }
+              type="button"
+              onClick={onStart}
+            >
+              {starting ? "Starting…" : "Start debate"}
+            </Button>
+            {children}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Waiting for the host to start.
+          </p>
+        )}
       </div>
-      {isLobbyHost ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            disabled={
-              !connected ||
-              starting ||
-              changingReadiness ||
-              debaterCount !== 2 ||
-              !bothReady
-            }
-            type="button"
-            onClick={onStart}
-          >
-            {starting ? "Starting…" : "Start debate"}
-          </Button>
-          {children}
-        </div>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          Waiting for the host to start.
-        </p>
-      )}
       {!bothReady ? (
         <p className="text-sm text-muted-foreground">
           Both debaters must be ready before the round can start.
@@ -1767,8 +1812,8 @@ function AudiencePanel({
   const spectators = participants.filter((p) => !publishes(p, join));
 
   return (
-    <aside className="flex min-h-0 min-w-0 flex-col bg-background">
-      <section className="bg-primary/5 px-4 py-3">
+    <aside className="flex min-h-0 min-w-0 flex-col overflow-y-auto bg-background lg:overflow-hidden">
+      <section className="shrink-0 bg-primary/5 px-4 py-3">
         <dl className="grid grid-cols-2 gap-6">
           <div>
             <dt className="text-xs text-muted-foreground">Sides filled</dt>
@@ -1847,7 +1892,7 @@ function AudiencePanel({
       </div>
       <div
         aria-labelledby={`audience-${activeTab}-tab`}
-        className="max-h-[40%] min-h-0 shrink-0 overflow-y-auto px-4 py-3"
+        className="max-h-80 min-h-0 shrink-0 overflow-y-auto px-4 py-3 lg:max-h-[40%]"
         id="audience-tab-panel"
         role="tabpanel"
         tabIndex={0}
@@ -1905,14 +1950,14 @@ export function RoundCountdown({
 
   return (
     <div
-      className="grid justify-items-center gap-0.5"
+      className="flex min-h-12 items-center justify-between gap-3 px-4 py-2"
       role="timer"
       aria-label={label}
     >
-      <span className="text-xs text-muted-foreground">Time remaining</span>
-      <span className="font-editorial text-2xl font-semibold tabular-nums sm:text-3xl">
-        {remaining}
+      <span className="text-xs text-muted-foreground">
+        {label === "Voting time remaining" ? "Voting ends in" : "Round ends in"}
       </span>
+      <span className="text-lg font-semibold tabular-nums">{remaining}</span>
     </div>
   );
 }
@@ -1925,26 +1970,34 @@ export function useSpeakingTurn(
   turns: SpeakingTurns | null | undefined,
   clockOffset = 0,
 ): SpeakingTurn | undefined {
-  const [now, setNow] = useState(Date.now);
+  const [clock, setClock] = useState(() => ({
+    startedAt: turns?.startedAt,
+    now: Date.now() + clockOffset,
+  }));
+  const lastTick = useRef(clock);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!turns) return undefined;
     const timeline = turns;
     let timer: ReturnType<typeof setTimeout>;
     function tick() {
-      const current = Date.now();
-      setNow(current);
-      timer = setTimeout(
-        tick,
-        speakingTurnAt(timeline, current + clockOffset).msUntilChange,
+      // Apply server corrections at a tick, never to an old rendered timestamp.
+      // Within one round, a correction must not replay a completed second/turn.
+      const current = Math.max(
+        Date.now() + clockOffset,
+        lastTick.current.startedAt === timeline.startedAt
+          ? lastTick.current.now
+          : -Infinity,
       );
+      lastTick.current = { startedAt: timeline.startedAt, now: current };
+      setClock(lastTick.current);
+      timer = setTimeout(tick, speakingTurnAt(timeline, current).msUntilChange);
     }
-    // The clock may have been idle before this timeline arrived; catch up.
-    timer = setTimeout(tick, 0);
+    tick();
     return () => clearTimeout(timer);
   }, [turns, clockOffset]);
 
-  return turns ? speakingTurnAt(turns, now + clockOffset) : undefined;
+  return turns ? speakingTurnAt(turns, clock.now) : undefined;
 }
 
 export function TurnTimer({
@@ -1964,43 +2017,30 @@ export function TurnTimer({
   return (
     <section
       aria-label="Speaking turn"
-      className={
-        "col-span-full flex flex-wrap items-center justify-center gap-x-5 gap-y-1 rounded-lg px-4 py-2 transition-colors " +
-        (urgent
-          ? "bg-red-50 text-red-800 dark:bg-red-950/60 dark:text-red-200"
-          : "bg-card")
-      }
+      className="col-span-full grid min-h-20 grid-cols-[minmax(0,1fr)_5rem] items-center gap-3 px-4 py-3"
       data-urgent={urgent || undefined}
     >
-      <p className="min-w-0 text-center text-sm">
-        {turn.timesUp ? (
-          <>
-            <strong className="font-semibold">Time&apos;s up.</strong> Next:{" "}
-            <span className="font-medium">{name}</span>
-          </>
-        ) : (
-          <>
-            <span className="font-medium">{name}</span>
-            <span className={urgent ? "" : "text-muted-foreground"}>
-              {" "}
-              is speaking
-            </span>
-          </>
-        )}
-      </p>
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium" title={name}>
+          {turn.timesUp ? `Next: ${name}` : `${name} is speaking`}
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {turn.timesUp ? "Changing speakers" : "Speaking turn"}
+        </p>
+      </div>
       <div
         aria-label="Speaking turn time remaining"
-        className="flex items-baseline gap-2"
+        className={
+          "text-right tabular-nums " + (urgent ? "text-destructive" : "")
+        }
         role="timer"
       >
-        <span className="font-editorial text-3xl font-semibold tabular-nums">
+        <span className="block text-2xl font-semibold leading-7">
           {remaining}
         </span>
-        {turn.timesUp ? (
-          <span className="text-sm font-semibold uppercase tracking-wide">
-            Time&apos;s up
-          </span>
-        ) : null}
+        <span className="mt-1 block h-4 text-xs">
+          {turn.timesUp ? "Time's up" : "remaining"}
+        </span>
       </div>
       <p aria-live="polite" className="sr-only">
         {turn.timesUp ? `Time's up. ${name} is next.` : `${name}'s turn.`}
@@ -2652,7 +2692,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   }
 
   return (
-    <main className="grid h-svh min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-muted/30">
+    <main className="relative grid h-svh min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-muted/30">
       <LiveKitRoom
         key={join.token}
         audio={isDebater}
@@ -2706,25 +2746,32 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               </p>
             ) : null}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center justify-end justify-self-end gap-1 sm:gap-2">
-            <ParticipantStatus
-              join={join}
-              onPrivateLobbyNotFound={onPrivateLobbyNotFound}
-              onStatus={updateLobbyStatus}
-            />
-            <ThemeToggle className="size-12" />
-            <InvitationTools join={join} />
-            <LobbyReportDialog
-              reportButtonClassName="size-12"
-              reportButtonSize="icon-lg"
-              reportButtonVariant="secondary"
-              reportIconClassName="size-5"
-              topicId={join.topicId}
-              topicTitle={join.topicTitle}
-            />
-            {join.state === "WAITING" ? (
-              <DevicePreview className="size-12" />
-            ) : null}
+          <nav
+            aria-label="Lobby tools"
+            className="flex min-w-0 items-center justify-end justify-self-end gap-3"
+          >
+            <div className="flex items-center gap-1">
+              <ParticipantStatus
+                join={join}
+                onPrivateLobbyNotFound={onPrivateLobbyNotFound}
+                onStatus={updateLobbyStatus}
+              />
+              <ThemeToggle className="size-12" />
+            </div>
+            <div className="flex items-center gap-1">
+              {join.state === "WAITING" ? (
+                <DevicePreview className="size-12" />
+              ) : null}
+              <InvitationTools join={join} />
+              <LobbyReportDialog
+                reportButtonClassName="size-12"
+                reportButtonSize="icon-lg"
+                reportButtonVariant="secondary"
+                reportIconClassName="size-5"
+                topicId={join.topicId}
+                topicTitle={join.topicTitle}
+              />
+            </div>
             <LeaveButton
               join={join}
               leaving={leaving}
@@ -2732,7 +2779,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               onError={setRoomError}
               onPrivateLobbyNotFound={onPrivateLobbyNotFound}
             />
-          </div>
+          </nav>
           {join.state === "VOTING" || join.state === "ENDED" ? (
             <output
               aria-live="polite"
@@ -2753,7 +2800,11 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
         </header>
 
         <div className="grid min-h-0 min-w-0 grid-rows-[minmax(10rem,26svh)_minmax(0,1fr)] sm:grid-rows-[minmax(12rem,36svh)_minmax(0,1fr)] lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)] lg:grid-rows-1">
-          <DebateVideos join={join} speakingSide={turn && turn.sideIndex}>
+          <DebateVideos
+            join={join}
+            speakingSide={turn && turn.sideIndex}
+            turnTransition={turn?.timesUp}
+          >
             <Reactions join={join} />
           </DebateVideos>
           <AudiencePanel
@@ -2810,15 +2861,21 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
                     onOpenChange={setRoundSettingsOpen}
                   >
                     <DialogTrigger
-                      render={<Button type="button" variant="secondary" />}
+                      render={
+                        <Button
+                          aria-label="Round settings"
+                          title="Round settings"
+                          type="button"
+                          variant="secondary"
+                        />
+                      }
                     >
-                      Round settings
-                    </DialogTrigger>
-                    <span className="text-sm text-muted-foreground">
+                      <Settings2Icon aria-hidden="true" />
                       {endMode === "timer"
                         ? `${durationMinutes} minute timer`
                         : "Manual ending"}
-                    </span>
+                      <ChevronDownIcon aria-hidden="true" />
+                    </DialogTrigger>
                     <DialogContent>
                       <DialogHeader>
                         <DialogTitle>Round settings</DialogTitle>

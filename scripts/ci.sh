@@ -138,8 +138,22 @@ for attempt in 1 2; do
     # Earlier seeds used an unclaimed guest identity; upgrade only the demo rows.
     docker compose exec -T postgres psql -U impromptu -d migration_check \
       -v ON_ERROR_STOP=1 -c "update private_lobby set creator_identity = 'a1000000-0000-4000-8000-000000000001' where topic_id = id::text" >/dev/null
+    docker compose exec -T postgres psql -U impromptu -d migration_check \
+      -v ON_ERROR_STOP=1 -c "update account set username = 'demo_host', username_key = 'demo_host', password_hash = 'legacy-demo-password' where id = 'd3000000-0000-4000-8000-000000000001'" >/dev/null
   fi
 done
+docker run --rm --network "container:$postgres_container" \
+  --env DATABASE_URL=postgresql://impromptu:impromptu@127.0.0.1:5432/migration_check \
+  impromptu:ci node --input-type=module -e '
+    import { openDatabase } from "./apps/api/dist/database.js";
+    import { verifyPassword } from "./apps/api/dist/accounts/passwords.js";
+    import { DEMO_PASSWORD, DEMO_HOST_ID } from "./apps/api/dist/accounts/seed-demo.js";
+    const orm = await openDatabase(process.env.DATABASE_URL);
+    try {
+      const [host] = await orm.em.getConnection().execute("select username, password_hash from account where id = ?", [DEMO_HOST_ID]);
+      if (host?.username !== "host" || !(await verifyPassword(DEMO_PASSWORD, host.password_hash))) throw new Error("Demo credentials did not upgrade");
+    } finally { await orm.close(true); }
+  '
 test "$(docker compose exec -T postgres psql -U impromptu -d migration_check \
   -Atc "select count(*) from private_lobby where topic_id = id::text")" = 2
 

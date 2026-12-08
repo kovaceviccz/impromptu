@@ -538,11 +538,11 @@ describe("DebateExperience", () => {
     expect(reportButton).toHaveClass("size-12", "bg-secondary");
     expect(reportButton.querySelector("svg")).toHaveClass("size-5");
     expect(
-      inviteButton.compareDocumentPosition(reportButton) &
+      settingsButton.compareDocumentPosition(inviteButton) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      reportButton.compareDocumentPosition(settingsButton) &
+      inviteButton.compareDocumentPosition(reportButton) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     fireEvent.click(reportButton);
@@ -3455,6 +3455,31 @@ describe("debater readiness controls", () => {
     expect(screen.getByRole("button", { name: "Start debate" })).toBeDisabled();
   });
 
+  it("waits for readiness to match the connected roster before accepting a confirmation", async () => {
+    const { readiness, status } = setup();
+    getParticipants.mockResolvedValue({
+      ...status,
+      readiness: { ...readiness, debaters: readiness.debaters.slice(0, 1) },
+    });
+    render(
+      <MemoryRouter>
+        <DebateExperience join={join} />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Ada: Not ready");
+    const button = screen.getByRole("button", { name: "Ready" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(setReadinessRequest).not.toHaveBeenCalled();
+    getParticipants.mockResolvedValue(status);
+    await act(async () => {
+      for (const listener of roomState.readinessListeners)
+        listener(new Uint8Array(), undefined, undefined, "impromptu.readiness");
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(screen.getByText("Grace: Not ready")).toBeVisible();
+  });
+
   it("shows a retryable readiness failure and prevents duplicate requests", async () => {
     setup();
     let reject!: (error: Error) => void;
@@ -3688,9 +3713,15 @@ function tileFor(side: string) {
 }
 
 describe("Speaking turns", () => {
-  function TurnHarness({ startedAt }: { startedAt: string }) {
+  function TurnHarness({
+    startedAt,
+    clockOffset = 0,
+  }: {
+    startedAt: string;
+    clockOffset?: number;
+  }) {
     const [turns] = useState(() => ({ startedAt, turnSeconds: 15 }));
-    const turn = useSpeakingTurn(turns);
+    const turn = useSpeakingTurn(turns, clockOffset);
     return turn ? <TurnTimer join={storyJoin} turn={turn} /> : null;
   }
 
@@ -3718,7 +3749,7 @@ describe("Speaking turns", () => {
     });
     expect(timer()).toHaveTextContent("0:10");
     expect(turnPanel()).toHaveAttribute("data-urgent", "true");
-    expect(turnPanel()).toHaveClass("text-red-800");
+    expect(timer()).toHaveClass("text-destructive");
 
     act(() => {
       vi.advanceTimersByTime(10_000);
@@ -3733,6 +3764,34 @@ describe("Speaking turns", () => {
     expect(timer()).toHaveTextContent("0:15");
     expect(turnPanel()).toHaveTextContent("Grace is speaking");
     expect(turnPanel()).not.toHaveAttribute("data-urgent");
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not replay the previous speaker when the server clock is corrected", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-11-26T12:00:00Z");
+    vi.setSystemTime(start);
+    roomState.participants = storyDebaters;
+    const view = render(<TurnHarness startedAt={start.toISOString()} />);
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(
+      screen.getByRole("region", { name: "Speaking turn" }),
+    ).toHaveTextContent("Next: Grace");
+    view.rerender(
+      <TurnHarness startedAt={start.toISOString()} clockOffset={-500} />,
+    );
+    expect(
+      screen.getByRole("region", { name: "Speaking turn" }),
+    ).toHaveTextContent("Next: Grace");
+    act(() => {
+      vi.advanceTimersByTime(3500);
+    });
+    expect(
+      screen.getByRole("region", { name: "Speaking turn" }),
+    ).toHaveTextContent("Grace is speaking");
     view.unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -3781,7 +3840,7 @@ describe("Speaking turns", () => {
       );
       expect(
         screen.getByRole("timer", { name: "Speaking turn time remaining" }),
-      ).toHaveTextContent(/^(1:00|0:59)$/);
+      ).toHaveTextContent(/^(1:00|0:59)remaining$/);
       view.unmount();
 
       getParticipants.mockResolvedValue({

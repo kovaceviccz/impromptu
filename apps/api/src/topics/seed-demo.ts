@@ -35,13 +35,17 @@ export const demoTopicDefinitions = [
   "id" | "name" | "side0" | "side1" | "category" | "tags" | "visibility"
 >[];
 
-export async function seedDemoTopics(databaseUrl: string, privateCode: string) {
+export async function seedDemoTopics(
+  databaseUrl: string,
+  privateCode: string,
+  includeAdmin = false,
+) {
   if (!/^[A-HJ-NP-Z2-9]{8}$/.test(privateCode)) {
     throw new Error("DEMO_PRIVATE_CODE must be eight unambiguous characters.");
   }
   const orm = await openDatabase(databaseUrl);
   try {
-    await seedDemoAccounts(orm);
+    await seedDemoAccounts(orm, includeAdmin);
     // Seed discovery without replacing a live room's host, prompt, or results.
     for (const topic of starterTopics) {
       await orm.em

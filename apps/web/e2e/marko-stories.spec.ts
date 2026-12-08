@@ -22,7 +22,7 @@ test("shares a private invitation with a separate guest session and captures hos
 }) => {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const login = await page.request.post(apiContract.login.path, {
-    data: { identifier: "demo_host", password: "DemoOnly2026!" },
+    data: { identifier: "host", password: "demo1234" },
   });
   expect(login.ok()).toBeTruthy();
   const created = await page.request.post(apiContract.createLobby.path, {
@@ -119,7 +119,7 @@ test("recovers a password from captured mail and invalidates the old account ses
         await mailboxReader.request.post(
           "http://127.0.0.1:5173/api/auth/login",
           {
-            data: { identifier: "demo_host", password: "DemoOnly2026!" },
+            data: { identifier: "host", password: "demo1234" },
           },
         )
       ).ok(),
@@ -218,7 +218,7 @@ test("keeps invitations usable on narrow screens and joins when room storage is 
   expect(
     (
       await page.request.post(apiContract.login.path, {
-        data: { identifier: "demo_host", password: "DemoOnly2026!" },
+        data: { identifier: "host", password: "demo1234" },
       })
     ).ok(),
   ).toBeTruthy();
@@ -226,7 +226,7 @@ test("keeps invitations usable on narrow screens and joins when room storage is 
   await expect(
     page.getByRole("link", { name: "Mailbox", exact: true }),
   ).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "demo_host" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "host" })).toBeVisible();
   expect(
     await page
       .locator("header")

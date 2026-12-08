@@ -17,7 +17,7 @@ export function ThemeToggle({ className }: { className?: string }) {
       size="icon"
       title={label}
       type="button"
-      variant="ghost"
+      variant="secondary"
       onClick={() => {
         const next = theme === "dark" ? "light" : "dark";
         setTheme(next);
