@@ -152,3 +152,83 @@ for (const kind of ["public", "private", "reusable"] as const) {
     }
   });
 }
+
+for (const visibility of ["public", "private"] as const) {
+  test(`${visibility} debate starts with two ready debaters and no spectators`, async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(60_000);
+    let host: JoinResult | undefined;
+    const guest = await context.newPage();
+    try {
+      const response = await page.request.post("/api/topics", {
+        data: {
+          name: `No audience required ${visibility} ${Date.now()}?`,
+          sides: ["Yes", "No"],
+          category: "Miscellaneous",
+          visibility,
+          displayName: "Debater host",
+          intent: "debater",
+          sideIndex: 0,
+        },
+      });
+      expect(response.ok()).toBe(true);
+      host = apiContract.join.response.parse(await response.json());
+      await openRoom(page, host);
+      const joined = await page.request.post(
+        visibility === "private"
+          ? "/api/topics/join-code"
+          : `/api/topics/${host.topicId}/join`,
+        {
+          data: {
+            intent: "debater",
+            sideIndex: 1,
+            displayName: "Debater guest",
+            ...(visibility === "private" ? { code: host.joinCode } : {}),
+          },
+        },
+      );
+      expect(joined.ok()).toBe(true);
+      await openRoom(
+        guest,
+        apiContract.join.response.parse(await joined.json()),
+      );
+      await expect(
+        page.getByText("Debater guest: Not ready", { exact: true }),
+      ).toBeVisible();
+      for (const client of [page, guest])
+        await client
+          .getByRole("button", { name: "Ready", exact: true })
+          .click();
+      const start = page.getByRole("button", {
+        name: "Start debate",
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await start.click();
+      for (const client of [page, guest])
+        await expect(
+          client.getByText("Debate in progress ...", { exact: true }),
+        ).toBeVisible();
+      const snapshot = apiContract.roomParticipants.response.parse(
+        await (
+          await page.request.post(`/api/topics/${host.topicId}/participants`, {
+            data: { lobbyId: host.lobbyId, token: host.token },
+          })
+        ).json(),
+      );
+      expect(snapshot.participants).toHaveLength(2);
+      expect(snapshot.participants.every((p) => p.role === "debater")).toBe(
+        true,
+      );
+      expect(snapshot.state).toBe("DEBATE_IN_PROGRESS");
+    } finally {
+      if (host)
+        await page.request.post(`/api/topics/${host.topicId}/close`, {
+          data: { lobbyId: host.lobbyId, token: host.token },
+        });
+      await guest.close();
+    }
+  });
+}

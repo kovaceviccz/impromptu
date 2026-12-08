@@ -1216,9 +1216,6 @@ function LobbyStatus({
   const connected = useConnectionState() === ConnectionState.Connected;
   const participants = useRoomParticipants(join);
   const debaterCount = assignDebaters(participants, join).size;
-  const hasSpectator = participants.some(
-    (participant) => !publishes(participant, join),
-  );
   const isLobbyHost = join.hostIdentity === join.participantIdentity;
 
   if (join.state !== "WAITING") return null;
@@ -1276,7 +1273,6 @@ function LobbyStatus({
               starting ||
               changingReadiness ||
               debaterCount !== 2 ||
-              !hasSpectator ||
               !bothReady
             }
             type="button"
