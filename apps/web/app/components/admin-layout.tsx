@@ -33,7 +33,7 @@ export function AdminLayout({
   const loading = (section === "prompts") !== promptsPage;
 
   return (
-    <div className="min-h-svh bg-muted/30">
+    <div className="min-h-svh bg-muted dark:bg-background">
       <SiteHeader account={account} />
       <main className="mx-auto grid w-full max-w-5xl gap-8 px-4 py-8 sm:gap-10 sm:px-6 sm:py-12">
         <header className="grid gap-2">
@@ -78,7 +78,7 @@ export function AdminLayout({
             className="grid min-w-0 gap-6 outline-none"
           >
             {loading ? (
-              <output className="rounded-xl bg-background p-6 text-muted-foreground">
+              <output className="rounded-xl bg-card p-6 text-muted-foreground">
                 Loading {section}…
               </output>
             ) : typeof children === "function" ? (
