@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { PreparationLibrary } from "./preparation-tools";
+import { PreparationLibrary, PreparationTools } from "./preparation-tools";
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -215,3 +215,28 @@ async function renderLibrary() {
   await waitFor(() => expect(screen.getByText("New note")).toBeEnabled());
   return view;
 }
+
+it("opens a stable preparation dialog while saved notes are loading", async () => {
+  let finishLoading!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finishLoading = resolve;
+  });
+  vi.mocked(fetch).mockImplementation(() => pending);
+  localStorage.setItem(
+    "impromptu.notes.v1",
+    JSON.stringify([{ id: "opening", title: "Opening", body: "My argument" }]),
+  );
+  render(<PreparationTools iconOnly />);
+  fireEvent.click(screen.getByRole("button", { name: "Preparation" }));
+  const dialog = screen.getByRole("dialog", { name: "Debate preparation" });
+  expect(dialog).toHaveClass("h-[min(44rem,calc(100svh-2rem))]");
+  expect(screen.getByText("Loading preparation…")).toBeVisible();
+  expect(screen.queryByLabelText("Note content")).not.toBeInTheDocument();
+  finishLoading(new Response("{}", { status: 401 }));
+  expect(await screen.findByLabelText("Note content")).toHaveValue(
+    "My argument",
+  );
+  expect(screen.getByRole("dialog", { name: "Debate preparation" })).toBe(
+    dialog,
+  );
+});

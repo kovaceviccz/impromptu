@@ -78,7 +78,8 @@ Primary actions are easy to find and secondary actions remain visibly
 secondary. Destructive actions use red. Icon-only controls have an accessible
 name and retain a useful pointer and keyboard target.
 
-Dialogs share heading sizes, padding, field spacing, and action placement. A
+Dialogs share heading sizes, padding, field spacing, and action placement. Editors
+reserve their space while saved content loads so the dialog does not jump. A
 subdued backdrop separates the dialog from the page. Category and tag choices
 use borderless tiles at the ordinary control height. Selected tiles show a
 checkmark and a blue tint; their native checkboxes and radios retain keyboard
@@ -153,7 +154,7 @@ open and archived reports, active lobbies, and user accounts. Reports can be
 archived, accounts can be disabled, and active lobbies can be closed. A lobby
 closure sends all participants back to the home screen.
 
-Administrative pages share a page frame, heading hierarchy, and navigation.
+Administrative sections share a tabbed workspace, page frame, and heading hierarchy.
 Forms and list actions follow the same control proportions as the rest of the
 application. Administration has its own navigation within this frame; personal
 tools and account access stay in the global header.

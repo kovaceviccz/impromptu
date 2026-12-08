@@ -30,7 +30,9 @@ const {
   getTopicsMock,
   getPromptsMock,
   submitReportMock,
+  getRoomParticipantsMock,
 } = vi.hoisted(() => ({
+  getRoomParticipantsMock: vi.fn<typeof import("../api").getRoomParticipants>(),
   getTopicsMock: vi.fn<() => Promise<TopicStatus[]>>(),
   getPromptsMock: vi.fn<() => Promise<TopicPrompt[]>>(),
   submitReportMock: vi.fn<typeof import("../api").submitReport>(),
@@ -46,6 +48,7 @@ const {
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   getTopics: getTopicsMock,
+  getRoomParticipants: getRoomParticipantsMock,
   getPrompts: getPromptsMock,
   submitReport: submitReportMock,
   createLobby: createLobbyMock,
@@ -54,6 +57,7 @@ vi.mock("../api", async (importOriginal) => ({
 }));
 
 import Home, { MEDIA_PERMISSION_MESSAGE, TopicList } from "./home";
+import { rememberRoom, recalledRoom } from "../room-session";
 
 beforeEach(() => {
   submitReportMock.mockResolvedValue({
@@ -75,6 +79,8 @@ afterEach(() => {
   getTopicsMock.mockReset();
   getPromptsMock.mockReset();
   submitReportMock.mockReset();
+  getRoomParticipantsMock.mockReset();
+  sessionStorage.clear();
 });
 
 it("coalesces change events while a slow topic refresh is in flight", async () => {
@@ -763,3 +769,72 @@ describe("TopicList", () => {
     });
   });
 });
+
+it.each([true, false])(
+  "checks the original debate session before rejoining after media failure (available: %s)",
+  async (available) => {
+    const join: JoinResult = {
+      topicId: "dream-cheating",
+      lobbyId: "dream-cheating",
+      topicTitle: "A debate?",
+      sides: ["Yes", "No"],
+      participantIdentity: "a0000000-0000-4000-8000-000000000001",
+      displayName: "Ada",
+      role: "debater",
+      sideIndex: 0,
+      isCreator: false,
+      hostIdentity: "grace",
+      state: "DEBATE_IN_PROGRESS",
+      token: "original-media-token",
+      livekitUrl: "ws://localhost:7880",
+    };
+    rememberRoom(join);
+    if (available)
+      getRoomParticipantsMock.mockResolvedValue({
+        state: "DEBATE_IN_PROGRESS",
+        hostIdentity: "grace",
+        participants: [],
+        roundId: null,
+        roundEndsAt: null,
+        votingEndsAt: null,
+        voteCounts: [0, 0],
+        selectedVote: null,
+      });
+    else
+      getRoomParticipantsMock.mockRejectedValue(new Error("Lobby not found"));
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/",
+          loader: () => ({ account: null, topics: [], prompts: [] }),
+          element: <Home />,
+        },
+        { path: "/debates/:topicId", element: <p>Reconnected debate</p> },
+      ],
+      {
+        initialEntries: [
+          {
+            pathname: "/",
+            state: {
+              mediaPermissionFailure: true,
+              resumeTopicId: join.topicId,
+            },
+          },
+        ],
+      },
+    );
+    render(<RouterProvider router={router} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Rejoin debate" }),
+    );
+    expect(getRoomParticipantsMock).toHaveBeenCalledWith(join);
+    const message = available
+      ? "Reconnected debate"
+      : "That debate is no longer available. Choose another lobby.";
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(recalledRoom(join.topicId)).toEqual(available ? join : undefined);
+    expect(router.state.location.pathname).toBe(
+      available ? `/debates/${join.topicId}` : "/",
+    );
+  },
+);

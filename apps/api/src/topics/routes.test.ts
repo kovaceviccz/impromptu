@@ -2735,7 +2735,7 @@ describe("ending rounds", () => {
     }
   });
 
-  it("marks spectators joining during voting ineligible and restricts their token", async () => {
+  it("allows spectators joining during voting to receive voting-capable tokens", async () => {
     const { store } = await activeLobby();
     const lobby = (await store.findById(lobbyId))!;
     const livekit = fakeLiveKit();
@@ -2754,10 +2754,10 @@ describe("ending rounds", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
       state: "VOTING",
-      voteEligible: false,
+      voteEligible: true,
     });
     expect(issueToken).toHaveBeenCalledWith(
-      expect.objectContaining({ canVote: false }),
+      expect.objectContaining({ canVote: true }),
     );
   });
 });
@@ -4573,3 +4573,98 @@ describe("abandoned active lobbies", () => {
     });
   });
 });
+
+describe.each(["starter", "private"] as const)(
+  "late spectators in a %s lobby",
+  (kind) => {
+    it("admits a connected late spectator during voting and keeps debaters and absent identities excluded", async () => {
+      const id =
+        kind === "starter"
+          ? "dream-cheating"
+          : "c735c31a-7546-4f49-a0f4-e7036bfc8263";
+      const roundId = "00000000-0000-4000-8000-000000000077";
+      const voting = {
+        roundId,
+        endsAt: new Date(Date.now() + 30000).toISOString(),
+        eligible: [],
+        votes: {},
+        debaters: { "0": "ada", "1": "grace" },
+      };
+      const privateStore = createMemoryPrivateLobbyStore(
+        kind === "private"
+          ? [
+              {
+                id,
+                topicId: "dream-cheating",
+                state: "VOTING",
+                roundId,
+                voting,
+                creatorIdentity: "ada",
+                codeHash: null,
+                createdAt: new Date(),
+                expiresAt: null,
+              },
+            ]
+          : [],
+      );
+      const publicStore = createMemoryPublicLobbyStateStore(
+        kind === "starter"
+          ? [
+              {
+                topicId: id,
+                state: "VOTING",
+                hostIdentity: "ada",
+                roundId,
+                voting,
+              },
+            ]
+          : [],
+      );
+      const livekit = fakeLiveKit();
+      livekit.active.set(`debate-${id}`, [
+        { identity: "ada", displayName: "Ada", role: "debater", sideIndex: 0 },
+        {
+          identity: "grace",
+          displayName: "Grace",
+          role: "debater",
+          sideIndex: 1,
+        },
+        {
+          identity: "late",
+          displayName: "Late spectator",
+          role: "spectator",
+          sideIndex: null,
+        },
+      ]);
+      const app = await testApp(livekit.gateway, privateStore, {
+        publicLobbyState: publicStore,
+      });
+      const snapshot = await app.inject({
+        method: "POST",
+        url: "/api/topics/dream-cheating/participants",
+        payload: { lobbyId: id, token: "late" },
+      });
+      expect(snapshot.statusCode).toBe(200);
+      expect(snapshot.json().voteEligible).toBe(true);
+      const vote = (identity: string, choice: "0" | "1" | null = "0") =>
+        app.inject({
+          method: "POST",
+          url: "/api/topics/dream-cheating/vote",
+          payload: { lobbyId: id, token: identity, roundId, choice },
+        });
+      expect((await vote("late")).statusCode).toBe(200);
+      expect((await vote("late", "1")).json().voteCounts).toEqual([0, 1]);
+      expect((await vote("late", null)).json().voteCounts).toEqual([0, 0]);
+      expect((await vote("ada")).statusCode).toBe(409);
+      expect((await vote("absent")).statusCode).toBe(409);
+      // Even if a former debater's presence is now spectator-shaped, they cannot vote on their own round.
+      livekit.active.get(`debate-${id}`)![0] = {
+        identity: "ada",
+        displayName: "Ada",
+        role: "spectator",
+        sideIndex: null,
+      };
+      expect((await vote("ada")).statusCode).toBe(409);
+    });
+  },
+);

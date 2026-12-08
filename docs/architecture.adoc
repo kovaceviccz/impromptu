@@ -214,7 +214,15 @@ deployment.
 Server-sent events notify the browser when public topic availability changes.
 The browser reads a fresh API snapshot after each event and after reconnection.
 The page route remains `/debates/:topicId`; tab session storage restores the
-latest join result after a reload.
+latest join result after a reload. A debater whose media cannot start can retry
+with the saved room token after correcting device permissions. The browser
+checks that the same lobby session still exists before reconnecting; the token
+retains the original identity, role, and argument side. Closed sessions cannot
+be rejoined.
+
+Spectators who join while voting is open may vote until the deadline. The API
+checks their room token and connected spectator role before adding them to the
+round's voter list. The round's debaters cannot vote on their own debate.
 
 A valid private code does not reserve a debater position. If another participant
 claims the chosen position first, the API rejects the join. Spectating remains
@@ -230,6 +238,13 @@ After a successful leave, the browser returns home.
 
 Fastify serves the compiled SPA in production. Vite provides the development
 server and proxies API requests during local development.
+
+The unlinked `/reset` page is a public demonstration control. An explicit
+same-origin POST resets application data to the repository seeds, disconnects
+LiveKit rooms, and empties the captured mailbox. Only one reset runs at a time;
+other API requests receive a temporary-unavailable response. Migration history, configured operator
+identities, deployment settings, and secrets remain intact. Progress is streamed
+to the requesting page. The page does not require an account.
 
 == Edge and deployment
 

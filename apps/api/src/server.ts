@@ -1,3 +1,4 @@
+import { createDemoReset } from "./demo-reset/reset.js";
 import { createPostgresPreparationStore } from "./preparation/postgres-store.js";
 import { smtpDelivery } from "./mail/delivery.js";
 import { seedDemoTopics } from "./topics/seed-demo.js";
@@ -30,6 +31,20 @@ if (config.DEV_DATABASE_RESET === "true") {
 if (config.DEV_DATABASE_RESET === "true")
   await seedDemoTopics(config.DATABASE_URL, "DEBATE26", true);
 const app = await buildApp({
+  resetDemo: createDemoReset({
+    orm,
+    livekitUrl: config.LIVEKIT_API_URL,
+    livekitKey: config.LIVEKIT_API_KEY,
+    livekitSecret: config.LIVEKIT_API_SECRET,
+    mailpitUrl: config.MAILPIT_URL,
+    adminEmails: config.ADMIN_EMAILS.split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean),
+    mailboxAccountIds: config.MAILBOX_ACCOUNT_IDS.split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+    includeAdmin: !production,
+  }),
   invitationSecret: config.LIVEKIT_API_SECRET,
   mail: smtpDelivery(config.SMTP_HOST, config.SMTP_PORT),
   publicOrigin: config.PUBLIC_ORIGIN,

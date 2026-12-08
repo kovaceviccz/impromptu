@@ -43,9 +43,12 @@ import {
   getSession,
   getPrompts,
   getTopics,
+  getRoomParticipants,
   joinTopicByCode,
   lookupPrivateLobby,
 } from "../api";
+
+import { recalledRoom, rememberRoom, forgetRoom } from "../room-session";
 
 export const MEDIA_PERMISSION_MESSAGE =
   "Camera and microphone access was blocked. Click the camera or lock icon in your browser's address bar, set both to Allow, then join again.";
@@ -1409,6 +1412,40 @@ export default function Home() {
   const [showMediaPermissionFailure] = useState(
     arrivedAfterMediaPermissionFailure,
   );
+  const [resumeTopicId] = useState(() =>
+    typeof location.state?.resumeTopicId === "string"
+      ? location.state.resumeTopicId
+      : undefined,
+  );
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState<string>();
+  const resumeJoin = resumeTopicId ? recalledRoom(resumeTopicId) : undefined;
+  async function rejoinDebate() {
+    if (!resumeJoin || resuming) return;
+    setResuming(true);
+    setResumeError(undefined);
+    try {
+      // Check this exact room generation before reusing its original media grants.
+      const snapshot = await getRoomParticipants(resumeJoin);
+      const result = {
+        ...resumeJoin,
+        state: snapshot.state,
+        hostIdentity: snapshot.hostIdentity,
+        isCreator: snapshot.hostIdentity === resumeJoin.participantIdentity,
+      };
+      rememberRoom(result);
+      await navigate(`/debates/${resumeJoin.topicId}`, {
+        state: { joinResult: result },
+      });
+    } catch {
+      forgetRoom(resumeJoin.topicId);
+      setResumeError(
+        "That debate is no longer available. Choose another lobby.",
+      );
+    } finally {
+      setResuming(false);
+    }
+  }
   const lobbyClosed = location.state?.lobbyClosed === true;
   const lobbyJoinError = new URLSearchParams(location.search).get("lobbyError");
 
@@ -1486,6 +1523,20 @@ export default function Home() {
         {showMediaPermissionFailure ? (
           <p className="text-sm font-medium text-destructive" role="alert">
             {MEDIA_PERMISSION_MESSAGE}
+          </p>
+        ) : null}
+        {showMediaPermissionFailure && resumeJoin ? (
+          <Button
+            className="shrink-0 self-start"
+            disabled={resuming}
+            onClick={() => void rejoinDebate()}
+          >
+            {resuming ? "Rejoining…" : "Rejoin debate"}
+          </Button>
+        ) : null}
+        {resumeError ? (
+          <p role="alert" className="text-sm text-destructive">
+            {resumeError}
           </p>
         ) : null}
         {lobbyJoinError ? (

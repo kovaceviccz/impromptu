@@ -32,7 +32,7 @@ export function SiteHeader({ account }: { account: Account | null }) {
                   title={account.displayName}
                   className={buttonVariants({
                     variant: "secondary",
-                    className: "min-w-0 max-w-36 sm:max-w-64",
+                    className: "w-28 min-w-0 sm:w-40",
                   })}
                 >
                   <UserAvatar avatar={account.avatar} />
@@ -45,20 +45,12 @@ export function SiteHeader({ account }: { account: Account | null }) {
                   <Menu.Positioner align="end" sideOffset={4} className="z-50">
                     <Menu.Popup className="min-w-36 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
                       {account.isAdmin ? (
-                        <>
-                          <Menu.Item
-                            className="flex cursor-pointer min-h-10 items-center rounded-md px-3 text-sm outline-none hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent"
-                            render={<Link to="/admin/reports" />}
-                          >
-                            Reports
-                          </Menu.Item>
-                          <Menu.Item
-                            className="flex cursor-pointer min-h-10 items-center rounded-md px-3 text-sm outline-none hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent"
-                            render={<Link to="/admin/prompts" />}
-                          >
-                            Prompts
-                          </Menu.Item>
-                        </>
+                        <Menu.Item
+                          className="flex cursor-pointer min-h-10 items-center rounded-md px-3 text-sm outline-none hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent"
+                          render={<Link to="/admin/reports" />}
+                        >
+                          Administration
+                        </Menu.Item>
                       ) : null}
                       <Menu.Item
                         className="flex cursor-pointer min-h-10 items-center rounded-md px-3 text-sm outline-none hover:bg-accent focus:bg-accent data-[highlighted]:bg-accent"
@@ -89,7 +81,10 @@ export function SiteHeader({ account }: { account: Account | null }) {
             </>
           ) : (
             <Link
-              className="inline-flex min-h-10 items-center rounded-sm px-2 text-sm text-muted-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+              className={buttonVariants({
+                variant: "secondary",
+                className: "w-28 sm:w-40",
+              })}
               to="/login"
             >
               Log in

@@ -135,6 +135,9 @@ for attempt in 1 2; do
     --env DEMO_PRIVATE_CODE=DEBATE26 \
     impromptu:ci node apps/api/dist/topics/seed-demo.js
   if [ "$attempt" = 1 ]; then
+    # A reset changes demo room IDs; the next deployment must recognize the rooms.
+    docker compose exec -T postgres psql -U impromptu -d migration_check \
+      -v ON_ERROR_STOP=1 -c "with replacements as (select id, gen_random_uuid() as next_id from private_lobby where topic_id = id::text) update private_lobby as lobby set id = replacements.next_id, topic_id = replacements.next_id::text from replacements where lobby.id = replacements.id" >/dev/null
     # Earlier seeds used an unclaimed guest identity; upgrade only the demo rows.
     docker compose exec -T postgres psql -U impromptu -d migration_check \
       -v ON_ERROR_STOP=1 -c "update private_lobby set creator_identity = 'a1000000-0000-4000-8000-000000000001' where topic_id = id::text" >/dev/null

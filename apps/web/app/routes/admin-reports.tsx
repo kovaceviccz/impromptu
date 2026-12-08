@@ -161,203 +161,234 @@ export default function AdminReports() {
   const archivedReports = reports.filter((report) => report.archivedAt);
 
   return (
-    <AdminLayout
-      account={initial.account}
-      title="User reports"
-      description="Review submissions, manage accounts, and close active lobbies."
-    >
-      {error ? (
-        <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      ) : null}
+    <AdminLayout account={initial.account}>
+      {(section) => (
+        <>
+          {error ? (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          ) : null}
 
-      <section aria-labelledby="open-reports-heading" className="grid gap-4">
-        <h2
-          className="font-editorial text-2xl font-semibold"
-          id="open-reports-heading"
-        >
-          Open reports ({openReports.length})
-        </h2>
-        {openReports.length ? (
-          <ul className="grid gap-3">
-            {openReports.map((report) => (
-              <li
-                className="grid gap-3 rounded-lg bg-background p-4 sm:p-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start"
-                key={report.id}
-              >
-                <div className="grid min-w-0 gap-1">
-                  <h3 className="font-medium">
-                    {report.targetType === "lobby" ? "Lobby" : "User"}:{" "}
-                    {report.targetName}
-                  </h3>
-                  <p className="text-sm">
-                    Reason: <strong>{report.reason}</strong>
-                  </p>
-                  {report.details ? (
-                    <p className="text-sm text-muted-foreground">
-                      {report.details}
-                    </p>
-                  ) : null}
-                  <p className="text-xs text-muted-foreground">
-                    Submitted {new Date(report.createdAt).toLocaleString()}
-                  </p>
-                </div>
-                <Button
-                  disabled={busy !== undefined}
-                  onClick={() => archive(report)}
-                  type="button"
-                  variant="secondary"
-                >
-                  {busy === `report:${report.id}`
-                    ? "Archiving..."
-                    : "Archive report"}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted-foreground">No open reports.</p>
-        )}
-      </section>
-
-      <section aria-labelledby="active-lobbies-heading" className="grid gap-4">
-        <h2
-          className="font-editorial text-2xl font-semibold"
-          id="active-lobbies-heading"
-        >
-          Active lobbies ({lobbies.length})
-        </h2>
-        {lobbies.length ? (
-          <ul className="grid gap-3">
-            {lobbies.map((lobby) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-background p-4 sm:p-6"
-                key={lobby.id}
-              >
-                <div className="min-w-0 [overflow-wrap:anywhere]">
-                  <h3 className="font-medium">{lobby.title}</h3>
-                  <p className="text-sm text-muted-foreground">
-                    {lobby.visibility === "private" ? "Private" : "Public"} ·{" "}
-                    {
-                      {
-                        EMPTY: "Empty",
-                        WAITING: "Waiting",
-                        DEBATE_IN_PROGRESS: "Debating",
-                        VOTING: "Voting",
-                        ENDED: "Finished",
-                      }[lobby.state]
-                    }{" "}
-                    · {lobby.participantCount} participant
-                    {lobby.participantCount === 1 ? "" : "s"}
-                  </p>
-                </div>
-                <Button
-                  disabled={busy !== undefined}
-                  onClick={() => closeLobby(lobby)}
-                  type="button"
-                  variant="destructive"
-                >
-                  {busy === `lobby:${lobby.id}` ? "Closing..." : "Close lobby"}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted-foreground">No active lobbies.</p>
-        )}
-      </section>
-
-      <section aria-labelledby="accounts-heading" className="grid gap-4">
-        <h2
-          className="font-editorial text-2xl font-semibold"
-          id="accounts-heading"
-        >
-          User accounts ({accounts.length})
-        </h2>
-        {accounts.length ? (
-          <ul className="grid gap-3">
-            {accounts.map((user) => (
-              <li
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-background p-4 sm:p-6"
-                key={user.account.id}
-              >
-                <div className="min-w-0 [overflow-wrap:anywhere]">
-                  <h3 className="font-medium">{user.account.displayName}</h3>
-                  <p className="text-sm text-muted-foreground">
-                    @{user.account.username} · {user.account.email}
-                  </p>
-                </div>
-                {user.disabled ? (
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm text-muted-foreground">
-                      Account disabled
-                    </span>
+          <section
+            aria-labelledby="open-reports-heading"
+            className={
+              section === "reports"
+                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                : "hidden"
+            }
+          >
+            <h2
+              className="font-editorial text-2xl font-semibold"
+              id="open-reports-heading"
+            >
+              Open reports ({openReports.length})
+            </h2>
+            {openReports.length ? (
+              <ul className="grid gap-3">
+                {openReports.map((report) => (
+                  <li
+                    className="grid gap-3 rounded-lg bg-muted/40 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start"
+                    key={report.id}
+                  >
+                    <div className="grid min-w-0 gap-1">
+                      <h3 className="font-medium">
+                        {report.targetType === "lobby" ? "Lobby" : "User"}:{" "}
+                        {report.targetName}
+                      </h3>
+                      <p className="text-sm">
+                        Reason: <strong>{report.reason}</strong>
+                      </p>
+                      {report.details ? (
+                        <p className="text-sm text-muted-foreground">
+                          {report.details}
+                        </p>
+                      ) : null}
+                      <p className="text-xs text-muted-foreground">
+                        Submitted {new Date(report.createdAt).toLocaleString()}
+                      </p>
+                    </div>
                     <Button
                       disabled={busy !== undefined}
-                      onClick={() => enable(user)}
+                      onClick={() => archive(report)}
                       type="button"
+                      variant="secondary"
                     >
-                      {busy === `account:${user.account.id}`
-                        ? "Enabling..."
-                        : "Enable account"}
+                      {busy === `report:${report.id}`
+                        ? "Archiving..."
+                        : "Archive report"}
                     </Button>
-                  </div>
-                ) : user.account.id === initial.account.id ? (
-                  <span className="text-sm text-muted-foreground">
-                    Signed-in account
-                  </span>
-                ) : (
-                  <Button
-                    disabled={busy !== undefined}
-                    onClick={() => disable(user)}
-                    type="button"
-                    variant="destructive"
-                  >
-                    {busy === `account:${user.account.id}`
-                      ? "Disabling..."
-                      : "Disable account"}
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            No registered accounts.
-          </p>
-        )}
-      </section>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">No open reports.</p>
+            )}
+          </section>
 
-      <section
-        aria-labelledby="archived-reports-heading"
-        className="grid gap-4"
-      >
-        <h2
-          className="font-editorial text-2xl font-semibold"
-          id="archived-reports-heading"
-        >
-          Archived reports ({archivedReports.length})
-        </h2>
-        {archivedReports.length ? (
-          <ul className="grid gap-2">
-            {archivedReports.map((report) => (
-              <li
-                className="rounded-lg bg-background p-4 sm:p-6"
-                key={report.id}
-              >
-                <span className="font-medium">{report.targetName}</span>
-                <span className="text-muted-foreground">
-                  {" "}
-                  · {report.reason}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted-foreground">No archived reports.</p>
-        )}
-      </section>
+          <section
+            aria-labelledby="active-lobbies-heading"
+            className={
+              section === "lobbies"
+                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                : "hidden"
+            }
+          >
+            <h2
+              className="font-editorial text-2xl font-semibold"
+              id="active-lobbies-heading"
+            >
+              Active lobbies ({lobbies.length})
+            </h2>
+            {lobbies.length ? (
+              <ul className="grid gap-3">
+                {lobbies.map((lobby) => (
+                  <li
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/40 p-4"
+                    key={lobby.id}
+                  >
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                      <h3 className="font-medium">{lobby.title}</h3>
+                      <p className="text-sm text-muted-foreground">
+                        {lobby.visibility === "private" ? "Private" : "Public"}{" "}
+                        ·{" "}
+                        {
+                          {
+                            EMPTY: "Empty",
+                            WAITING: "Waiting",
+                            DEBATE_IN_PROGRESS: "Debating",
+                            VOTING: "Voting",
+                            ENDED: "Finished",
+                          }[lobby.state]
+                        }{" "}
+                        · {lobby.participantCount} participant
+                        {lobby.participantCount === 1 ? "" : "s"}
+                      </p>
+                    </div>
+                    <Button
+                      disabled={busy !== undefined}
+                      onClick={() => closeLobby(lobby)}
+                      type="button"
+                      variant="destructive"
+                    >
+                      {busy === `lobby:${lobby.id}`
+                        ? "Closing..."
+                        : "Close lobby"}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No active lobbies.
+              </p>
+            )}
+          </section>
+
+          <section
+            aria-labelledby="accounts-heading"
+            className={
+              section === "accounts"
+                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                : "hidden"
+            }
+          >
+            <h2
+              className="font-editorial text-2xl font-semibold"
+              id="accounts-heading"
+            >
+              User accounts ({accounts.length})
+            </h2>
+            {accounts.length ? (
+              <ul className="grid gap-3">
+                {accounts.map((user) => (
+                  <li
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/40 p-4"
+                    key={user.account.id}
+                  >
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                      <h3 className="font-medium">
+                        {user.account.displayName}
+                      </h3>
+                      <p className="text-sm text-muted-foreground">
+                        @{user.account.username} · {user.account.email}
+                      </p>
+                    </div>
+                    {user.disabled ? (
+                      <div className="flex items-center gap-3">
+                        <span className="text-sm text-muted-foreground">
+                          Account disabled
+                        </span>
+                        <Button
+                          disabled={busy !== undefined}
+                          onClick={() => enable(user)}
+                          type="button"
+                        >
+                          {busy === `account:${user.account.id}`
+                            ? "Enabling..."
+                            : "Enable account"}
+                        </Button>
+                      </div>
+                    ) : user.account.id === initial.account.id ? (
+                      <span className="text-sm text-muted-foreground">
+                        Signed-in account
+                      </span>
+                    ) : (
+                      <Button
+                        disabled={busy !== undefined}
+                        onClick={() => disable(user)}
+                        type="button"
+                        variant="destructive"
+                      >
+                        {busy === `account:${user.account.id}`
+                          ? "Disabling..."
+                          : "Disable account"}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No registered accounts.
+              </p>
+            )}
+          </section>
+
+          <section
+            aria-labelledby="archived-reports-heading"
+            className={
+              section === "reports"
+                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                : "hidden"
+            }
+          >
+            <h2
+              className="font-editorial text-2xl font-semibold"
+              id="archived-reports-heading"
+            >
+              Archived reports ({archivedReports.length})
+            </h2>
+            {archivedReports.length ? (
+              <ul className="grid gap-2">
+                {archivedReports.map((report) => (
+                  <li className="rounded-lg bg-muted/40 p-4" key={report.id}>
+                    <span className="font-medium">{report.targetName}</span>
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · {report.reason}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No archived reports.
+              </p>
+            )}
+          </section>
+        </>
+      )}
     </AdminLayout>
   );
 }

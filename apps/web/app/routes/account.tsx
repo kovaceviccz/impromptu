@@ -161,7 +161,10 @@ export default function AccountPage() {
   const result = useActionData<typeof clientAction>();
   const navigation = useNavigation();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const submittingIntent = navigation.formData?.get("intent");
+  const submitting = navigation.formMethod === "POST";
+  const submittingIntent = submitting
+    ? navigation.formData?.get("intent")
+    : undefined;
   const fieldErrors: Record<string, string> =
     result && !("intent" in result) ? result.fieldErrors : {};
   const profileMessage = result && !("intent" in result) ? result.message : "";
@@ -182,7 +185,7 @@ export default function AccountPage() {
           </p>
           <Form method="post">
             <Button
-              disabled={navigation.state !== "idle"}
+              disabled={submitting}
               name="intent"
               type="submit"
               value="logout"
@@ -249,11 +252,7 @@ export default function AccountPage() {
               required
               type="email"
             />
-            <Button
-              disabled={navigation.state !== "idle"}
-              size="lg"
-              type="submit"
-            >
+            <Button disabled={submitting} size="lg" type="submit">
               {submittingIntent === "update" ? "Saving…" : "Save changes"}
             </Button>
           </Form>
@@ -269,7 +268,7 @@ export default function AccountPage() {
               : undefined
           }
           saving={submittingIntent === "avatar"}
-          disabled={navigation.state !== "idle"}
+          disabled={submitting}
         />
 
         <section className="grid gap-4" aria-labelledby="statistics-heading">
@@ -346,7 +345,7 @@ export default function AccountPage() {
             </Button>
             <Form method="post">
               <Button
-                disabled={navigation.state !== "idle"}
+                disabled={submitting}
                 name="intent"
                 type="submit"
                 value="delete"

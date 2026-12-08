@@ -1154,6 +1154,7 @@ describe("DebateExperience", () => {
       join.lobbyId,
       join.token,
     );
+    expect(recalledRoom(join.topicId)?.token).toBe(join.token);
     expect(screen.getByTestId("livekit-room")).toHaveAttribute(
       "data-connect",
       "false",
@@ -1344,7 +1345,9 @@ describe("Participant roster", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Lobby readiness" }),
+    ).toBeVisible();
 
     unmount();
     render(
@@ -1356,7 +1359,7 @@ describe("Participant roster", () => {
     );
 
     expect(
-      screen.queryByText("Waiting for the host to start."),
+      screen.queryByRole("region", { name: "Lobby readiness" }),
     ).not.toBeInTheDocument();
   });
 
@@ -1429,8 +1432,8 @@ describe("Participant roster", () => {
       ).toBeEnabled(),
     );
     expect(
-      screen.queryByText("Waiting for the host to start."),
-    ).not.toBeInTheDocument();
+      screen.getByRole("region", { name: "Lobby readiness" }),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Start debate" }));
     expect(await screen.findByText("Debate in progress ...")).toBeVisible();
     expect(startDebateRequest).toHaveBeenCalledWith(creator.topicId, {
@@ -1447,13 +1450,15 @@ describe("Participant roster", () => {
         <DebateExperience join={spectatorJoin} />
       </MemoryRouter>,
     );
-    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Lobby readiness" }),
+    ).toBeVisible();
 
     await broadcastPhase("DEBATE_IN_PROGRESS");
 
     expect(screen.getByText("Debate in progress ...")).toBeVisible();
     expect(
-      screen.queryByText("Waiting for the host to start."),
+      screen.queryByRole("region", { name: "Lobby readiness" }),
     ).not.toBeInTheDocument();
   });
 
@@ -1661,7 +1666,9 @@ describe("Participant roster", () => {
       </MemoryRouter>,
     );
     await broadcastPhase("WAITING");
-    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Lobby readiness" }),
+    ).toBeVisible();
     await broadcastPhase("VOTING");
     const choice = screen.getByRole("button", {
       name: /No: dreams are involuntary/,
@@ -1797,7 +1804,9 @@ describe("Participant roster", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByRole("button", { name: "Start debate" })).toBeNull();
-    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Lobby readiness" }),
+    ).toBeVisible();
   });
 
   function roster() {
@@ -2800,13 +2809,11 @@ describe("preparing the next round", () => {
       });
     });
     const prepare = await screen.findByRole("button", {
-      name: "Continue to Next Round",
+      name: "Next round",
     });
     fireEvent.click(prepare);
     fireEvent.click(prepare);
-    expect(
-      screen.getByRole("button", { name: "Continuing to next round…" }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Preparing…" })).toBeDisabled();
     expect(prepareNextRoundRequest).toHaveBeenCalledTimes(1);
     expect(prepareNextRoundRequest).toHaveBeenCalledWith(host.topicId, {
       lobbyId: host.lobbyId,
@@ -2815,9 +2822,7 @@ describe("preparing the next round", () => {
     });
     getParticipants.mockResolvedValue(waitingStatus);
     await act(async () => finish());
-    expect(
-      screen.queryByRole("button", { name: "Continue to Next Round" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Next round" })).toBeNull();
     expect(screen.getByText("10 minute timer")).toBeVisible();
     expect(screen.getByTestId("livekit-room")).toBe(room);
     expect(screen.getByText("Keep this conversation")).toBeVisible();
@@ -2862,7 +2867,7 @@ describe("preparing the next round", () => {
       </MemoryRouter>,
     );
     const prepare = await screen.findByRole("button", {
-      name: "Continue to Next Round",
+      name: "Next round",
     });
     await waitFor(() => expect(prepare).toBeEnabled());
     fireEvent.click(prepare);
@@ -2903,20 +2908,18 @@ describe("preparing the next round", () => {
       </MemoryRouter>,
     );
     const rooms = screen.getAllByTestId("livekit-room");
-    expect(
-      await screen.findByText(
-        "Waiting for the host to continue to the next round.",
-      ),
-    ).toBeVisible();
-    expect(
-      screen.getAllByRole("button", { name: "Continue to Next Round" }),
-    ).toHaveLength(1);
+    expect(await screen.findByText("Waiting for next round.")).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Next round" })).toHaveLength(
+      1,
+    );
     getParticipants.mockResolvedValue(waitingStatus);
     await act(async () => {
       for (const listener of roomState.metadataListeners) listener("WAITING");
     });
     expect(screen.getByRole("button", { name: "Start debate" })).toBeVisible();
-    expect(screen.getByText("Waiting for the host to start.")).toBeVisible();
+    expect(
+      screen.getAllByRole("region", { name: "Lobby readiness" })[0],
+    ).toBeVisible();
     expect(screen.getAllByTestId("livekit-room")).toEqual(rooms);
     const activeStatus = {
       ...waitingStatus,
@@ -3024,9 +3027,7 @@ describe("preparing the next round", () => {
       </MemoryRouter>,
     );
     await act(async () => {});
-    expect(
-      screen.queryByRole("button", { name: "Continue to Next Round" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Next round" })).toBeNull();
     view.unmount();
     getParticipants.mockResolvedValue(endedStatus);
     render(
@@ -3040,14 +3041,8 @@ describe("preparing the next round", () => {
         />
       </MemoryRouter>,
     );
-    expect(
-      await screen.findByText(
-        "Waiting for the host to continue to the next round.",
-      ),
-    ).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Continue to Next Round" }),
-    ).toBeNull();
+    expect(await screen.findByText("Waiting for next round.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Next round" })).toBeNull();
   });
 });
 
@@ -3426,8 +3421,18 @@ describe("debater readiness controls", () => {
       name: "Ready",
     });
     await waitFor(() => expect(readyButton).toBeEnabled());
-    expect(screen.getByText("Ada: Not ready")).toBeVisible();
-    expect(screen.getByText("Grace: Not ready")).toBeVisible();
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === "P" && node.textContent === "Ada: Not ready",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === "P" && node.textContent === "Grace: Not ready",
+      ),
+    ).toBeVisible();
     expect(screen.getByRole("button", { name: "Start debate" })).toBeDisabled();
     fireEvent.click(readyButton);
     await screen.findByRole("button", { name: "Not Ready" });
@@ -3447,7 +3452,12 @@ describe("debater readiness controls", () => {
       for (const listener of roomState.readinessListeners)
         listener(new Uint8Array(), undefined, undefined, "impromptu.readiness");
     });
-    expect(screen.getByText("Grace: Ready")).toBeVisible();
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === "P" && node.textContent === "Grace: Ready",
+      ),
+    ).toBeVisible();
     expect(screen.getByRole("button", { name: "Start debate" })).toBeEnabled();
     setReadinessRequest.mockResolvedValue(readiness);
     fireEvent.click(screen.getByRole("button", { name: "Not Ready" }));
@@ -3466,7 +3476,10 @@ describe("debater readiness controls", () => {
         <DebateExperience join={join} />
       </MemoryRouter>,
     );
-    await screen.findByText("Ada: Not ready");
+    await screen.findByText(
+      (_, node) =>
+        node?.tagName === "P" && node.textContent === "Ada: Not ready",
+    );
     const button = screen.getByRole("button", { name: "Ready" });
     expect(button).toBeDisabled();
     fireEvent.click(button);
@@ -3477,7 +3490,12 @@ describe("debater readiness controls", () => {
         listener(new Uint8Array(), undefined, undefined, "impromptu.readiness");
     });
     await waitFor(() => expect(button).toBeEnabled());
-    expect(screen.getByText("Grace: Not ready")).toBeVisible();
+    expect(
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === "P" && node.textContent === "Grace: Not ready",
+      ),
+    ).toBeVisible();
   });
 
   it("shows a retryable readiness failure and prevents duplicate requests", async () => {
@@ -3519,6 +3537,10 @@ describe("debater readiness controls", () => {
 
   it("shows statuses to spectators without allowing them to mark a debater ready", async () => {
     setup();
+    roomState.participants = roomState.participants.map((p) => ({
+      ...p,
+      isLocal: p.identity === "viewer",
+    }));
     render(
       <MemoryRouter>
         <DebateExperience
@@ -3533,7 +3555,10 @@ describe("debater readiness controls", () => {
         />
       </MemoryRouter>,
     );
-    await screen.findByText("Ada: Not ready");
+    await screen.findByText(
+      (_, node) =>
+        node?.tagName === "P" && node.textContent === "Ada: Not ready",
+    );
     expect(screen.queryByRole("button", { name: "Ready" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Start debate" })).toBeNull();
   });

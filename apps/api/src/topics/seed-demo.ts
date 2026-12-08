@@ -69,10 +69,14 @@ export async function seedDemoTopics(
         expiresAt: null,
       }));
     for (const topic of topics) {
-      const existing = await store.findById(topic.id);
+      const existing =
+        (await store.findById(topic.id)) ??
+        (await store.listAll()).find(
+          (lobby) => lobby.topicId === lobby.id && lobby.name === topic.name,
+        );
       if (existing) {
         if (
-          existing.topicId !== topic.topicId ||
+          existing.topicId !== existing.id ||
           existing.name !== topic.name ||
           existing.visibility !== topic.visibility ||
           existing.codeHash !== topic.codeHash
@@ -86,7 +90,7 @@ export async function seedDemoTopics(
         ) {
           await orm.em.fork().nativeUpdate(
             PrivateLobbyEntity,
-            { id: topic.id },
+            { id: existing.id },
             {
               creatorIdentity: topic.creatorIdentity,
               category: topic.category,

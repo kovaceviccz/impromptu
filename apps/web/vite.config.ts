@@ -12,6 +12,9 @@ export default defineConfig({
       "app/routes/register.tsx",
       "app/routes/login.tsx",
       "app/routes/account.tsx",
+      "app/routes/admin-reports.tsx",
+      "app/routes/admin-prompts.tsx",
+      "app/routes/reset.tsx",
     ],
   },
   plugins: [tailwindcss(), reactRouter()],
@@ -25,7 +28,10 @@ export default defineConfig({
         target: process.env.API_PROXY_TARGET ?? "http://127.0.0.1:3000",
         ws: true,
       },
-      "/api": process.env.API_PROXY_TARGET ?? "http://127.0.0.1:3000",
+      "/api": {
+        target: process.env.API_PROXY_TARGET ?? "http://127.0.0.1:3000",
+        changeOrigin: false,
+      },
     },
   },
 });
