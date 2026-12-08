@@ -2196,6 +2196,7 @@ describe("ending rounds", () => {
       },
     ]);
     const app = await testApp(livekit.gateway, store);
+    await app.ready();
     return { app, store, ...livekit };
   }
   it("rejects an end request for a previous round without changing the active round", async () => {
@@ -2403,7 +2404,17 @@ describe("ending rounds", () => {
   });
   it("rejects manual ending for timed rounds and automatically ends expired deadlines", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const { app, store } = await activeLobby(new Date(Date.now() + 60_000));
+    const { app, store, active } = await activeLobby(
+      new Date(Date.now() + 60_000),
+    );
+    active.set(`debate-${lobbyId}`, [
+      {
+        identity: creatorIdentity,
+        displayName: "Creator",
+        role: "debater",
+        sideIndex: 0,
+      },
+    ]);
     const response = await app.inject({
       method: "POST",
       url: "/api/topics/dream-cheating/end-round",
@@ -3771,8 +3782,8 @@ describe("built-in public room sessions", () => {
       {
         identity: host,
         displayName: "Host",
-        role: "spectator",
-        sideIndex: null,
+        role: phase === "DEBATE_IN_PROGRESS" ? "debater" : "spectator",
+        sideIndex: phase === "DEBATE_IN_PROGRESS" ? 0 : null,
       },
     ]);
     const publicLobbyState = createMemoryPublicLobbyStateStore([
@@ -4463,5 +4474,105 @@ describe("debater readiness", () => {
         .json()
         .readiness.debaters.every((p: { ready: boolean }) => !p.ready),
     ).toBe(true);
+  });
+});
+
+describe("abandoned active lobbies", () => {
+  for (const visibility of ["public", "private"] as const) {
+    it(`closes a created ${visibility} lobby only after its last debater leaves`, async () => {
+      const id = "a1000000-0000-4000-8000-000000000001";
+      const roundId = "a1000000-0000-4000-8000-000000000002";
+      const livekit = fakeLiveKit();
+      livekit.active.set(`debate-${id}`, [
+        {
+          identity: "host",
+          displayName: "Host",
+          role: "spectator",
+          sideIndex: null,
+        },
+        { identity: "ada", displayName: "Ada", role: "debater", sideIndex: 0 },
+        {
+          identity: "grace",
+          displayName: "Grace",
+          role: "debater",
+          sideIndex: 1,
+        },
+      ]);
+      const store = createMemoryPrivateLobbyStore([
+        {
+          id,
+          topicId: id,
+          name: "Can we leave safely?",
+          side0: "Yes",
+          side1: "No",
+          visibility,
+          state: "DEBATE_IN_PROGRESS",
+          roundId,
+          creatorIdentity: "host",
+          codeHash: "code",
+          createdAt: new Date(),
+          expiresAt: null,
+        },
+      ]);
+      const app = await testApp(livekit.gateway, store);
+      await app.ready();
+      const leave = (token: string) =>
+        app.inject({
+          method: "POST",
+          url: `/api/topics/${id}/leave`,
+          payload: { lobbyId: id, token },
+        });
+      expect((await leave("ada")).statusCode).toBe(200);
+      expect((await store.findById(id))?.state).toBe("DEBATE_IN_PROGRESS");
+      expect(livekit.active.get(`debate-${id}`)).toHaveLength(2);
+      expect((await leave("grace")).statusCode).toBe(200);
+      expect(await store.findById(id)).toBeUndefined();
+      expect(livekit.active.get(`debate-${id}`)).toEqual([]);
+      expect(
+        livekit.broadcasts.some(
+          (b) =>
+            b.topic === "impromptu.lobby" &&
+            JSON.parse(new TextDecoder().decode(b.data)).type ===
+              "lobby-closed",
+        ),
+      ).toBe(true);
+    });
+  }
+
+  it("recovers an orphaned public session on startup and invalidates its previous tokens", async () => {
+    const id = "dream-cheating";
+    const livekit = fakeLiveKit();
+    livekit.active.set(`debate-${id}`, [
+      {
+        identity: "viewer",
+        displayName: "Viewer",
+        role: "spectator",
+        sideIndex: null,
+      },
+    ]);
+    const state = createMemoryPublicLobbyStateStore([
+      {
+        topicId: id,
+        state: "DEBATE_IN_PROGRESS",
+        hostIdentity: "gone",
+        roundId: "a1000000-0000-4000-8000-000000000003",
+      },
+    ]);
+    const app = await testApp(
+      livekit.gateway,
+      createMemoryPrivateLobbyStore(),
+      { publicLobbyState: state },
+    );
+    await app.ready();
+    expect((await state.find(id))?.state).toBe("EMPTY");
+    expect((await state.find(id))?.sessionId).toBeTruthy();
+    expect(livekit.active.get(`debate-${id}`)).toEqual([]);
+    const topics = (
+      await app.inject({ method: "GET", url: "/api/topics" })
+    ).json();
+    expect(topics.find((t: { id: string }) => t.id === id)).toMatchObject({
+      state: "EMPTY",
+      sideAvailability: [true, true],
+    });
   });
 });

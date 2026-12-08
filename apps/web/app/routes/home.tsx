@@ -1185,11 +1185,19 @@ export function TopicList({
               </h2>
               <p className="flex flex-wrap gap-x-2 gap-y-1 text-sm text-muted-foreground">
                 <span>
-                  {topic.sideAvailability.every((available) => !available)
-                    ? "No debate positions available"
-                    : topic.sideAvailability.every(Boolean)
-                      ? "Both sides open"
-                      : "One side open"}
+                  {topic.state === "DEBATE_IN_PROGRESS"
+                    ? "Debate in progress"
+                    : topic.state === "VOTING"
+                      ? "Audience voting"
+                      : topic.state === "ENDED"
+                        ? "Round finished"
+                        : topic.sideAvailability.every(
+                              (available) => !available,
+                            )
+                          ? "No debate positions available"
+                          : topic.sideAvailability.every(Boolean)
+                            ? "Both sides open"
+                            : "One side open"}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -1249,7 +1257,13 @@ export function TopicList({
                       type="button"
                       onClick={() => setSelection({ topic, sideIndex })}
                     >
-                      {available ? "Debate" : "Side taken"}
+                      {available
+                        ? "Debate"
+                        : topic.state &&
+                            topic.state !== "WAITING" &&
+                            topic.state !== "EMPTY"
+                          ? "Spectators only"
+                          : "Side taken"}
                       <span className="sr-only">: {side}</span>
                     </Button>
                   </section>

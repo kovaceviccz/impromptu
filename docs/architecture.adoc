@@ -204,6 +204,10 @@ disconnects from LiveKit, clears its remembered room session, and returns home.
 
 LiveKit is authoritative for connected participant presence and display names.
 Leaving disconnects the participant and releases any pending side reservation.
+When the last debater leaves an active round, the API closes the lobby session
+and disconnects its remaining participants immediately. Reusable public rooms
+reset for a new group; created lobbies close. The API checks the current round
+and LiveKit participants before closing a session.
 Database schema changes are applied through versioned migrations before
 deployment.
 

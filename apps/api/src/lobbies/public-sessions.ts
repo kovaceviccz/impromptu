@@ -1,6 +1,6 @@
 import type { PublicLobbyStateStore } from "./public-state.js";
 import type { DebateResultStore } from "../statistics/store.js";
-import type { LiveKitGateway } from "../topics/livekit.js";
+import type { RoomParticipant, LiveKitGateway } from "../topics/livekit.js";
 import { findTopic } from "../topics/data.js";
 
 const EMPTY_GRACE_MS = 30_000;
@@ -13,6 +13,10 @@ export function createPublicRoomSessions(options: {
   livekit: LiveKitGateway;
   onReset: (lobbyId: string, previousRoom: string) => Promise<void>;
   onChange: () => void;
+  onParticipants?: (
+    lobby: import("./public-state.js").PublicLobbyState,
+    participants: RoomParticipant[],
+  ) => void;
 }) {
   const isReusable =
     options.isReusable ?? (async (id: string) => Boolean(findTopic(id)));
@@ -62,6 +66,7 @@ export function createPublicRoomSessions(options: {
     if (!current || current.state === "EMPTY") return;
     const room = await roomName(id);
     const active = await options.livekit.listParticipants(room);
+    options.onParticipants?.(current, active);
     const waiting = pending(
       id,
       active.map((p) => p.identity),
