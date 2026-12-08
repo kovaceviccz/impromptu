@@ -4,6 +4,7 @@ import {
   type DemoResetEvent,
 } from "@impromptu/api/contracts";
 import { useState } from "react";
+import { Button } from "~/components/ui/button";
 
 export function meta() {
   return [
@@ -77,14 +78,14 @@ export default function Reset() {
   }
   return (
     <main className="min-h-svh bg-white p-4 text-neutral-900">
-      <button
+      <Button
         type="button"
-        className="min-h-10 rounded-md bg-neutral-200 px-4 text-sm font-medium disabled:opacity-60"
+        variant="secondary"
         disabled={running}
         onClick={() => void reset()}
       >
         {running ? "Resetting…" : "Reset"}
-      </button>
+      </Button>
       <div
         role="log"
         aria-label="Reset progress"

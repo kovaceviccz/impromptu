@@ -200,7 +200,18 @@ export async function buildApp(options: BuildAppOptions) {
     const root = fileURLToPath(
       new URL("../../web/build/client", import.meta.url),
     );
-    await app.register(staticFiles, { root });
+    await app.register(staticFiles, {
+      root,
+      setHeaders: (reply, path) => {
+        // Vite fingerprints these files; a new build uses different asset URLs.
+        reply.header(
+          "cache-control",
+          path.startsWith(`${root}/assets/`)
+            ? "public, max-age=31536000, immutable"
+            : "no-cache",
+        );
+      },
+    });
   }
 
   app.setNotFoundHandler((request, reply) => {
