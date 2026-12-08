@@ -174,7 +174,7 @@ export default function AdminReports() {
             aria-labelledby="open-reports-heading"
             className={
               section === "reports"
-                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                ? "grid gap-4 rounded-xl bg-card p-4 sm:p-6"
                 : "hidden"
             }
           >
@@ -230,7 +230,7 @@ export default function AdminReports() {
             aria-labelledby="active-lobbies-heading"
             className={
               section === "lobbies"
-                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                ? "grid gap-4 rounded-xl bg-card p-4 sm:p-6"
                 : "hidden"
             }
           >
@@ -289,7 +289,7 @@ export default function AdminReports() {
             aria-labelledby="accounts-heading"
             className={
               section === "accounts"
-                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                ? "grid gap-4 rounded-xl bg-card p-4 sm:p-6"
                 : "hidden"
             }
           >
@@ -359,7 +359,7 @@ export default function AdminReports() {
             aria-labelledby="archived-reports-heading"
             className={
               section === "reports"
-                ? "grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+                ? "grid gap-4 rounded-xl bg-card p-4 sm:p-6"
                 : "hidden"
             }
           >

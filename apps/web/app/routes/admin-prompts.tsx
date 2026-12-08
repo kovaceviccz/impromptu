@@ -166,7 +166,7 @@ function PromptFields({
         Category
         <select
           aria-invalid={Boolean(fieldErrors.category)}
-          className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+          className="h-10 rounded-md border border-input bg-card px-3 text-sm"
           defaultValue={defaults?.category ?? ""}
           id={`${inputPrefix}-category`}
           name="category"
@@ -248,7 +248,7 @@ export default function AdminPrompts() {
         ) : null}
 
         <section
-          className="grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+          className="grid gap-4 rounded-xl bg-card p-4 sm:p-6"
           aria-labelledby="add-prompt-heading"
         >
           <h2
@@ -275,7 +275,7 @@ export default function AdminPrompts() {
         </section>
 
         <section
-          className="grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+          className="grid gap-4 rounded-xl bg-card p-4 sm:p-6"
           aria-labelledby="prompt-list-heading"
         >
           <h2
