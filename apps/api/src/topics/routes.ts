@@ -41,7 +41,7 @@ import {
   type DebateSide,
   type LiveKitGateway,
 } from "./livekit.js";
-import { votingSummary } from "../lobbies/voting.js";
+import { votingSummary, type Voting } from "../lobbies/voting.js";
 import type {
   JoinResult,
   TopicCategory,
@@ -56,6 +56,8 @@ import type { DebateResultStore } from "../statistics/store.js";
 import { generatePromptId, type TopicPromptStore } from "./prompt-store.js";
 
 export type TopicRoutesOptions = {
+  maintenance?: { active: boolean };
+  registerDemoReset?: (reset: () => Promise<void>) => void;
   invitationSecret?: string;
   mail?: MailDelivery;
   publicOrigin?: string;
@@ -110,7 +112,7 @@ function makeJoinResult(input: {
 }): JoinResult {
   return {
     ...input,
-    voteEligible: input.role === "spectator" && input.state !== "VOTING",
+    voteEligible: input.role === "spectator",
   };
 }
 
@@ -972,10 +974,11 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         scheduleDeadline(lobbyId, publicLobby, phase, next);
     }
     clearTimeout(deadlines.get(key));
-    if (closing) return;
+    if (closing || options.maintenance?.active) return;
     const timer = setTimeout(
       () => {
         if (
+          options.maintenance?.active ||
           deadlines.get(key) !== timer ||
           version !== (deadlineVersions.get(key) ?? 0)
         )
@@ -1147,7 +1150,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     await checkEmptyRooms();
     await recovery.idle();
     emptyInterval = setInterval(() => {
-      void checkEmptyRooms();
+      if (!options.maintenance?.active) void checkEmptyRooms();
     }, 1000);
     emptyInterval.unref();
   });
@@ -1155,6 +1158,41 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
     clearInterval(emptyInterval);
     await emptyCheck;
   });
+
+  // Call only under the lobby lock after verifying connected spectator presence.
+  async function includeVotingSpectator(
+    lobbyId: string,
+    publicLobby: boolean,
+    identity: string,
+  ): Promise<Voting | null | undefined> {
+    const store = publicLobby
+      ? options.publicLobbyState
+      : options.privateLobbies;
+    const lobby = publicLobby
+      ? await options.publicLobbyState.find(lobbyId)
+      : await findLobby(lobbyId);
+    const voting = lobby?.voting;
+    if (
+      !lobby ||
+      lobby.state !== "VOTING" ||
+      !voting ||
+      Date.now() >= Date.parse(voting.endsAt) ||
+      Object.values(voting.debaters ?? {}).includes(identity) ||
+      voting.eligible.includes(identity)
+    )
+      return voting;
+    const updated = { ...voting, eligible: [...voting.eligible, identity] };
+    const saved = await store.updateState(
+      lobbyId,
+      "VOTING",
+      "VOTING",
+      undefined,
+      updated,
+      undefined,
+      lobby.roundId ?? null,
+    );
+    return saved ? updated : voting;
+  }
 
   app.post(
     topicContracts.submitVote.path,
@@ -1196,6 +1234,20 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             lobby.expiresAt <= new Date())
         )
           return reply.code(404).send({ message: "Lobby not found" });
+        if (!lobby.voting?.eligible.includes(identity)) {
+          const participants = await options.livekit.listParticipants(
+            await publicSessions.roomName(lobbyId),
+          );
+          if (
+            participants.some(
+              (participant) =>
+                participant.identity === identity &&
+                participant.role === "spectator",
+            )
+          ) {
+            await includeVotingSpectator(lobbyId, publicLobby, identity);
+          }
+        }
         if (!(await store.submitVote(lobbyId, identity, roundId, choice)))
           return reply.code(409).send({
             message:
@@ -1903,7 +1955,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         request.body.displayName,
         sideIndex,
         undefined,
-        lobby.state !== "VOTING",
+        true,
         avatar,
       );
 
@@ -2135,7 +2187,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
             displayName,
             request.body.intent === "debater" ? request.body.sideIndex : null,
             request.body.previousToken ? participantIdentity : undefined,
-            state !== "VOTING",
+            true,
             avatar,
           );
           if ("unavailable" in allocationResult) {
@@ -2187,8 +2239,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           return {
             sessionId,
             avatar,
-            voteEligible:
-              request.body.intent === "spectator" && state !== "VOTING",
+            voteEligible: request.body.intent === "spectator",
             lobbyId,
             lobbyName,
             visibility: joinedVisibility ?? "public",
@@ -2263,6 +2314,19 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
               ),
               participants,
             );
+          const viewerVoting =
+            lobby?.state === "VOTING" &&
+            participants.some(
+              (participant) =>
+                participant.identity === identity &&
+                participant.role === "spectator",
+            )
+              ? await includeVotingSpectator(
+                  lobbyId,
+                  !topic.record && lobbyId === topic.id,
+                  identity,
+                )
+              : lobby?.voting;
           return {
             readiness:
               lobby?.state === "WAITING"
@@ -2276,7 +2340,7 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
                     participants,
                   )
                 : undefined,
-            ...votingSummary(lobby?.voting, identity),
+            ...votingSummary(viewerVoting, identity),
             roundId: lobby?.roundId ?? lobby?.voting?.roundId ?? null,
             completedRounds: await options.debateResults.roundsFor(lobbyId),
             currentPrompt: lobbyPrompt(lobby, topic),
@@ -2732,4 +2796,27 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
         return { status: "ok" as const };
       }),
   );
+  options.registerDemoReset?.(async () => {
+    for (const timer of deadlines.values()) clearTimeout(timer);
+    deadlines.clear();
+    deadlineVersions.clear();
+    await Promise.all(pendingDeadlines);
+    await emptyCheck;
+    await recovery.idle();
+    const ids = new Set([
+      ...(await options.publicLobbyState.list()).map((lobby) => lobby.topicId),
+      ...(await options.privateLobbies.listAll()).map((lobby) => lobby.id),
+    ]);
+    for (const id of ids)
+      await publicSessions.run(id, async () => {
+        await allocation.reset(id);
+        readiness.clear(id);
+        publicSessions.forget(id);
+      });
+    messages.clear();
+    mutations.clear();
+    lastReactionAt.clear();
+    options.chatPolicy.clear();
+    publishPublicChange();
+  });
 };

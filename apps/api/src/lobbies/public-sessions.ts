@@ -96,6 +96,9 @@ export function createPublicRoomSessions(options: {
     run,
     roomName,
     pending,
+    forget(id: string) {
+      joining.delete(id);
+    },
     async beforeJoin(id: string) {
       if (!(await isReusable(id))) return;
       await check(id);

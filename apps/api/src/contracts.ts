@@ -1,3 +1,8 @@
+import { demoResetContract } from "./demo-reset/contract.js";
+export {
+  demoResetEventSchema,
+  type DemoResetEvent,
+} from "./demo-reset/contract.js";
 import { preparationContracts } from "./preparation/contract.js";
 export {
   preparationCollectionSchema,
@@ -102,6 +107,7 @@ export const PRODUCT = {
 
 export const apiContract = {
   health: healthContract,
+  demoReset: demoResetContract,
   ...accountContracts,
   ...preparationContracts,
   ...topicContracts,

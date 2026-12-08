@@ -64,7 +64,7 @@ test("an empty built-in room clears its session and welcomes a new group at the 
   await page.getByRole("button", { name: "Start debate", exact: true }).click();
   await page.getByRole("button", { name: "End round", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Continue to Next Round", exact: true }),
+    page.getByRole("button", { name: "Next round", exact: true }),
   ).toBeVisible({ timeout: 35_000 });
   await page
     .getByRole("button", { name: "Round history (1)", exact: true })
@@ -73,9 +73,7 @@ test("an empty built-in room clears its session and welcomes a new group at the 
     page.getByText(`Round 1: ${host.topicTitle}`, { exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Continue to Next Round", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Next round", exact: true }).click();
   await page.getByRole("button", { name: "Change topic", exact: true }).click();
   const temporary = "A temporary session topic?";
   await page.getByLabel("Prompt", { exact: true }).fill(temporary);

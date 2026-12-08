@@ -165,6 +165,10 @@ function containsBlockedLanguage(value: string) {
 }
 
 export class ChatPolicy {
+  clear() {
+    this.#participants.clear();
+  }
+
   readonly #now: () => number;
   readonly #participants = new Map<string, ParticipantState>();
 

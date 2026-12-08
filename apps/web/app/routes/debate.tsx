@@ -820,7 +820,6 @@ export function RoomChat({
                 ))}
               </PopoverContent>
             </Popover>
-            <PreparationTools iconOnly />
           </div>
         </div>
         {muted.error && <p role="alert">{muted.error}</p>}
@@ -1268,46 +1267,55 @@ function LobbyStatus({
     readiness.debaters.length === 2 &&
     readiness.debaters.every((p) => p.ready);
   return (
-    <div className="mt-3 space-y-3">
+    <section aria-label="Lobby readiness" className="mt-3 space-y-3">
       <div className="grid gap-1.5 text-sm" aria-live="polite">
         {([0, 1] as const).map((side) => {
           const debater = readiness?.debaters.find((p) => p.sideIndex === side);
+          if (!debater || !debatersBySide.has(side)) return null;
           return (
             <p
               key={side}
               className={
                 debater?.ready
-                  ? "font-medium text-primary"
-                  : "text-muted-foreground"
+                  ? "grid grid-cols-[minmax(0,1fr)_auto] gap-3 font-medium text-primary"
+                  : "grid grid-cols-[minmax(0,1fr)_auto] gap-3 text-muted-foreground"
               }
             >
-              {debater
-                ? `${debater.displayName}: ${debater.ready ? "Ready" : "Not ready"}`
-                : `Waiting for a debater: ${join.sides[side]}`}
+              {`${debater.displayName}: `}
+              <span>{debater.ready ? "Ready" : "Not ready"}</span>
             </p>
           );
         })}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="grid gap-3">
         {join.role === "debater" ? (
-          <Button
-            type="button"
-            variant={ownReadiness?.ready ? "secondary" : "default"}
-            aria-pressed={ownReadiness?.ready ?? false}
-            disabled={
-              !connected ||
-              !ownReadiness ||
-              !readinessIsCurrent ||
-              changingReadiness
-            }
-            onClick={() => onReady(!ownReadiness?.ready)}
-          >
-            {changingReadiness
-              ? "Updating readiness…"
-              : ownReadiness?.ready
-                ? "Not Ready"
-                : "Ready"}
-          </Button>
+          <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-center gap-3">
+            <div className="text-sm">
+              <p className="font-medium">Your readiness</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Confirm when you are ready to begin.
+              </p>
+            </div>
+            <Button
+              className="h-12 w-full"
+              type="button"
+              variant={ownReadiness?.ready ? "secondary" : "default"}
+              aria-pressed={ownReadiness?.ready ?? false}
+              disabled={
+                !connected ||
+                !ownReadiness ||
+                !readinessIsCurrent ||
+                changingReadiness
+              }
+              onClick={() => onReady(!ownReadiness?.ready)}
+            >
+              {changingReadiness
+                ? "Updating readiness…"
+                : ownReadiness?.ready
+                  ? "Not Ready"
+                  : "Ready"}
+            </Button>
+          </div>
         ) : null}
         {isLobbyHost ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -1326,18 +1334,14 @@ function LobbyStatus({
             </Button>
             {children}
           </div>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            Waiting for the host to start.
-          </p>
-        )}
+        ) : null}
       </div>
       {!bothReady ? (
         <p className="text-sm text-muted-foreground">
           Both debaters must be ready before the round can start.
         </p>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -2265,17 +2269,17 @@ function MediaPermissionGuard({
   useEffect(() => {
     if (!failed || handled.current) return;
     handled.current = true;
-    forgetRoom(join.topicId);
+    rememberRoom(join);
 
     void (async () => {
       await room.disconnect();
       await leaveTopic(join.topicId, join.lobbyId, join.token).catch(() => {});
       await navigate("/", {
         replace: true,
-        state: { mediaPermissionFailure: true },
+        state: { mediaPermissionFailure: true, resumeTopicId: join.topicId },
       });
     })();
-  }, [failed, join.lobbyId, join.token, join.topicId, navigate, room]);
+  }, [failed, join, navigate, room]);
 
   return null;
 }
@@ -2463,8 +2467,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
   // Kept outside the room, which remounts when a role change issues a new token.
   const [audienceTab, setAudienceTab] = useState<AudienceTab>("vote");
   const isDebater = join.role === "debater";
-  const [joinedBeforeVoting] = useState(() => join.state !== "VOTING");
-  const eligibleToVote = join.voteEligible ?? joinedBeforeVoting;
+  const eligibleToVote = voting.voteEligible ?? join.voteEligible ?? !isDebater;
   const onPrivateLobbyNotFound = useCallback(
     (cause: unknown) => {
       if (!isPrivateLobbyNotFound(cause)) return false;
@@ -2748,9 +2751,10 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
           </div>
           <nav
             aria-label="Lobby tools"
-            className="flex min-w-0 items-center justify-end justify-self-end gap-3"
+            className="flex w-full min-w-0 flex-wrap items-center justify-end justify-self-end gap-0.5 sm:w-auto sm:flex-nowrap sm:gap-3"
           >
-            <div className="flex items-center gap-1">
+            <div className="contents sm:flex sm:items-center sm:gap-1">
+              <PreparationTools iconOnly className="size-12" />
               <ParticipantStatus
                 join={join}
                 onPrivateLobbyNotFound={onPrivateLobbyNotFound}
@@ -2758,7 +2762,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               />
               <ThemeToggle className="size-12" />
             </div>
-            <div className="flex items-center gap-1">
+            <div className="contents sm:flex sm:items-center sm:gap-1">
               {join.state === "WAITING" ? (
                 <DevicePreview className="size-12" />
               ) : null}
@@ -2788,7 +2792,7 @@ export function DebateExperience({ join: initialJoin }: { join: JoinResult }) {
               {votingClosed
                 ? "Voting is closed"
                 : !isDebater && !eligibleToVote
-                  ? "Voting is in progress. You joined after voting opened and cannot vote this round."
+                  ? "Voting is in progress."
                   : "Audience voting is open"}
             </output>
           ) : null}

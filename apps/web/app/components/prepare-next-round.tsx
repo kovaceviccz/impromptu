@@ -20,18 +20,14 @@ export function PrepareNextRound({
     >
       {isHost ? (
         <Button type="button" disabled={pending || !ready} onClick={onPrepare}>
-          {pending
-            ? "Continuing to next round…"
-            : retry
-              ? "Retry next round"
-              : "Continue to Next Round"}
+          {pending ? "Preparing…" : retry ? "Retry next round" : "Next round"}
         </Button>
       ) : null}
-      <p className="text-sm text-muted-foreground">
-        {isHost
-          ? "Continue with this group. Change debaters while waiting."
-          : "Waiting for the host to continue to the next round."}
-      </p>
+      {!isHost ? (
+        <output className="text-xs text-muted-foreground">
+          Waiting for next round.
+        </output>
+      ) : null}
     </section>
   );
 }

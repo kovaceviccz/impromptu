@@ -173,6 +173,7 @@ describe("Admin report and moderation screen", () => {
       ),
     ).toBe(true);
 
+    fireEvent.click(screen.getByRole("tab", { name: "Accounts" }));
     fireEvent.click(screen.getByRole("button", { name: "Disable account" }));
     expect(await screen.findByText("Account disabled")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Enable account" }));
@@ -187,6 +188,7 @@ describe("Admin report and moderation screen", () => {
       ),
     ).toBe(true);
 
+    fireEvent.click(screen.getByRole("tab", { name: "Lobbies" }));
     fireEvent.click(screen.getByRole("button", { name: "Close lobby" }));
     expect(await screen.findByText("No active lobbies.")).toBeVisible();
   });

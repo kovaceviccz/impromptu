@@ -218,18 +218,14 @@ export default function AdminPrompts() {
   const { account, prompts } = useLoaderData<typeof clientLoader>();
   const result = useActionData<typeof clientAction>();
   const navigation = useNavigation();
-  const busy = navigation.state !== "idle";
+  const busy = navigation.formMethod === "POST";
   const [promptToRemove, setPromptToRemove] = useState<TopicPrompt | null>(
     null,
   );
 
   return (
     <>
-      <AdminLayout
-        account={account}
-        title="Pre-written prompts"
-        description="Add, edit, or remove prompts available to everyone."
-      >
+      <AdminLayout account={account}>
         {result?.message ? (
           <Alert variant="destructive">
             <AlertDescription>{result.message}</AlertDescription>
@@ -251,17 +247,17 @@ export default function AdminPrompts() {
           </Alert>
         ) : null}
 
-        <section className="grid gap-4" aria-labelledby="add-prompt-heading">
+        <section
+          className="grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+          aria-labelledby="add-prompt-heading"
+        >
           <h2
             className="font-editorial text-2xl font-semibold"
             id="add-prompt-heading"
           >
             Add a prompt
           </h2>
-          <Form
-            className="grid gap-4 rounded-lg bg-background p-4 sm:grid-cols-2 sm:p-6"
-            method="post"
-          >
+          <Form className="grid gap-4 sm:grid-cols-2" method="post">
             <input name="intent" type="hidden" value="create" />
             <PromptFields
               fieldErrors={
@@ -278,7 +274,10 @@ export default function AdminPrompts() {
           </Form>
         </section>
 
-        <section className="grid gap-4" aria-labelledby="prompt-list-heading">
+        <section
+          className="grid gap-4 rounded-xl bg-background p-4 sm:p-6"
+          aria-labelledby="prompt-list-heading"
+        >
           <h2
             className="font-editorial text-2xl font-semibold"
             id="prompt-list-heading"
@@ -287,7 +286,7 @@ export default function AdminPrompts() {
           </h2>
           {prompts.map((prompt) => (
             <article
-              className="grid gap-4 rounded-lg bg-background p-4 sm:p-6"
+              className="grid gap-4 rounded-lg bg-muted/40 p-4"
               key={prompt.id}
             >
               <Form className="grid gap-4 sm:grid-cols-2" method="post">

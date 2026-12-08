@@ -232,3 +232,134 @@ for (const visibility of ["public", "private"] as const) {
     }
   });
 }
+
+test("a debater rejoins after media failure and a late spectator votes while voting is open", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90000);
+  let host: JoinResult | undefined;
+  const guest = await context.newPage();
+  const viewer = await context.newPage();
+  try {
+    const response = await page.request.post("/api/topics", {
+      data: {
+        name: `Rejoin and vote ${Date.now()}?`,
+        sides: ["Yes: welcome back", "No: keep it closed"],
+        category: "Miscellaneous",
+        visibility: "private",
+        displayName: "Returning host",
+        intent: "debater",
+        sideIndex: 0,
+      },
+    });
+    expect(response.ok()).toBe(true);
+    host = apiContract.join.response.parse(await response.json());
+    await openRoom(page, host);
+    const joined = await page.request.post("/api/topics/join-code", {
+      data: {
+        code: host.joinCode,
+        displayName: "Returning guest",
+        intent: "debater",
+        sideIndex: 1,
+      },
+    });
+    expect(joined.ok()).toBe(true);
+    const original = apiContract.join.response.parse(await joined.json());
+    await openRoom(guest, original);
+    await expect(
+      page.getByText("Returning guest: Not ready", { exact: true }),
+    ).toBeVisible();
+    for (const client of [page, guest])
+      await client.getByRole("button", { name: "Ready", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Start debate", exact: true }),
+    ).toBeEnabled();
+    await page
+      .getByRole("button", { name: "Start debate", exact: true })
+      .click();
+    await expect(
+      guest.getByText("Debate in progress ...", { exact: true }),
+    ).toBeVisible();
+    // Fail capture once on reload, then let the real LiveKit client reconnect normally.
+    await guest.addInitScript(() => {
+      if (sessionStorage.getItem("qa.fail-media") !== "once") return;
+      sessionStorage.removeItem("qa.fail-media");
+      const capture = navigator.mediaDevices.getUserMedia.bind(
+        navigator.mediaDevices,
+      );
+      let blocked = true;
+      navigator.mediaDevices.getUserMedia = (constraints) => {
+        if (blocked) {
+          blocked = false;
+          return Promise.reject(
+            new DOMException("Camera permission blocked", "NotAllowedError"),
+          );
+        }
+        return capture(constraints);
+      };
+    });
+    await guest.evaluate(() => sessionStorage.setItem("qa.fail-media", "once"));
+    await guest.reload();
+    await expect(guest).toHaveURL(/\/$/);
+    await guest
+      .getByRole("button", { name: "Rejoin debate", exact: true })
+      .click();
+    await expect(
+      guest.getByText("Debate in progress ...", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Returning guest (you)", { exact: true }),
+    ).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const result = await page.request.post(
+          `/api/topics/${host!.topicId}/participants`,
+          { data: { lobbyId: host!.lobbyId, token: host!.token } },
+        );
+        const snapshot = apiContract.roomParticipants.response.parse(
+          await result.json(),
+        );
+        return snapshot.participants.filter((p) => p.role === "debater").length;
+      })
+      .toBe(2);
+    const restored = await guest.evaluate(
+      (id) => JSON.parse(sessionStorage.getItem(`impromptu.room.${id}`)!),
+      original.topicId,
+    );
+    expect(restored.participantIdentity).toBe(original.participantIdentity);
+    expect(restored.sideIndex).toBe(1);
+    expect(restored.role).toBe("debater");
+    await page.getByRole("button", { name: "End round", exact: true }).click();
+    await expect(
+      page.getByRole("timer", { name: "Voting time remaining" }),
+    ).toBeVisible();
+    const late = await page.request.post("/api/topics/join-code", {
+      data: {
+        code: host.joinCode,
+        displayName: "Late spectator",
+        intent: "spectator",
+      },
+    });
+    expect(late.ok()).toBe(true);
+    await openRoom(viewer, apiContract.join.response.parse(await late.json()));
+    const vote = viewer.getByRole("button", {
+      name: /^Yes: welcome back/,
+    });
+    await expect(vote).toBeEnabled();
+    await vote.click();
+    await expect(vote).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      viewer.getByText("1 spectator vote", { exact: true }),
+    ).toBeVisible();
+    await vote.click();
+    await expect(vote).toHaveAttribute("aria-pressed", "false");
+  } finally {
+    if (host)
+      await page.request.post(`/api/topics/${host.topicId}/close`, {
+        data: { lobbyId: host.lobbyId, token: host.token },
+      });
+    await guest.close();
+    await viewer.close();
+  }
+});

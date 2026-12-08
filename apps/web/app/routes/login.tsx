@@ -53,7 +53,7 @@ export default function Login() {
   const result = useActionData<typeof clientAction>();
   const [searchParams] = useSearchParams();
   const navigation = useNavigation();
-  const submitting = navigation.state !== "idle";
+  const submitting = navigation.formMethod === "POST";
   const fieldErrors = result?.fieldErrors ?? {};
   const redirectTo = searchParams.get("redirectTo");
 

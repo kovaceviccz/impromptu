@@ -19,7 +19,13 @@ import {
   type Evidence,
 } from "~/lib/local-library";
 
-export function PreparationTools({ iconOnly = false }: { iconOnly?: boolean }) {
+export function PreparationTools({
+  iconOnly = false,
+  className,
+}: {
+  iconOnly?: boolean;
+  className?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
   return (
@@ -37,6 +43,7 @@ export function PreparationTools({ iconOnly = false }: { iconOnly?: boolean }) {
       <DialogTrigger
         render={
           <Button
+            className={className}
             aria-label="Preparation"
             title="Preparation"
             size={iconOnly ? "icon" : "default"}
@@ -47,7 +54,7 @@ export function PreparationTools({ iconOnly = false }: { iconOnly?: boolean }) {
         <NotebookPenIcon aria-hidden="true" />
         {iconOnly ? null : "Preparation"}
       </DialogTrigger>
-      <DialogContent className="sm:max-w-3xl">
+      <DialogContent className="h-[min(44rem,calc(100svh-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-hidden sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Debate preparation</DialogTitle>
           <DialogDescription>
@@ -55,7 +62,9 @@ export function PreparationTools({ iconOnly = false }: { iconOnly?: boolean }) {
             browser as a guest. They are private to you.
           </DialogDescription>
         </DialogHeader>
-        <PreparationLibrary onUnsavedChange={setUnsaved} />
+        <div className="min-h-0 overflow-y-auto">
+          <PreparationLibrary onUnsavedChange={setUnsaved} />
+        </div>
       </DialogContent>
     </Dialog>
   );
@@ -73,7 +82,7 @@ export function PreparationLibrary({
     onUnsavedChange?.(unsaved);
   }, [onUnsavedChange, unsaved]);
   return (
-    <div className="grid gap-4">
+    <div className="grid content-start gap-4">
       <div className="flex gap-2" aria-label="Preparation sections">
         <Button
           variant={tab === "notes" ? "default" : "outline"}
@@ -88,7 +97,7 @@ export function PreparationLibrary({
           Evidence library
         </Button>
       </div>
-      <output className="text-xs text-muted-foreground">
+      <output className="min-h-4 text-xs text-muted-foreground">
         {!library.ready && !library.error
           ? "Loading preparation…"
           : library.status}
@@ -133,6 +142,13 @@ export function PreparationLibrary({
           </Button>
         </div>
       )}
+      {!library.ready && !library.error ? (
+        <div aria-hidden="true" className="grid gap-3">
+          <div className="h-12 rounded-lg bg-muted" />
+          <div className="h-16 rounded-lg bg-muted" />
+          <div className="h-52 rounded-lg bg-muted" />
+        </div>
+      ) : null}
       {library.ready &&
         (tab === "notes" ? (
           <Notes library={notes} />

@@ -1,3 +1,7 @@
+import {
+  demoResetRoutes,
+  type DemoResetOperation,
+} from "./demo-reset/routes.js";
 import { preparationRoutes } from "./preparation/routes.js";
 import {
   createMemoryPreparationStore,
@@ -40,6 +44,10 @@ import {
 } from "./statistics/store.js";
 
 type BuildAppOptions = {
+  resetDemo?: (
+    report: Parameters<DemoResetOperation>[0],
+    resetRuntime: () => Promise<void>,
+  ) => Promise<void>;
   invitationSecret?: string;
   mail?: MailDelivery;
   publicOrigin?: string;
@@ -67,6 +75,8 @@ export async function buildApp(options: BuildAppOptions) {
   const app = Fastify({
     logger: options.logger ?? false,
   }).withTypeProvider<ZodTypeProvider>();
+  const maintenance = { active: false };
+  let resetRuntime = async () => {};
   const publicLobbyState =
     options.publicLobbyState ?? createMemoryPublicLobbyStateStore();
   const debateResults =
@@ -77,13 +87,32 @@ export async function buildApp(options: BuildAppOptions) {
   app.setSerializerCompiler(serializerCompiler);
 
   app.addHook("onRequest", (request, reply, done) => {
+    if (request.url.split("?")[0] === "/reset")
+      reply.header("x-robots-tag", "noindex, nofollow, noarchive");
     if (request.url.startsWith("/api/")) {
       reply.header("cache-control", "no-store");
+    }
+    if (
+      maintenance.active &&
+      request.url.startsWith("/api/") &&
+      request.url !== "/api/demo-reset"
+    ) {
+      reply
+        .code(503)
+        .send({ message: "The demo is resetting. Try again in a moment." });
+      return;
     }
     done();
   });
 
   await app.register(cookie);
+  await app.register(demoResetRoutes, {
+    maintenance,
+    publicOrigin: options.secureCookies ? options.publicOrigin : undefined,
+    reset: options.resetDemo
+      ? (report) => options.resetDemo!(report, resetRuntime)
+      : undefined,
+  });
   await app.register(healthRoutes, { checkDatabase: options.checkDatabase });
   await app.register(preparationRoutes, {
     accounts: options.accounts,
@@ -104,6 +133,10 @@ export async function buildApp(options: BuildAppOptions) {
     reports,
   });
   await app.register(topicRoutes, {
+    maintenance,
+    registerDemoReset: (reset) => {
+      resetRuntime = reset;
+    },
     invitationSecret: options.invitationSecret,
     mail: options.mail,
     publicOrigin: options.publicOrigin,

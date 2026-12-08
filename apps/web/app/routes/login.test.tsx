@@ -2,7 +2,14 @@
 
 import "@testing-library/jest-dom/vitest";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { PRODUCT } from "@impromptu/api/contracts";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -60,6 +67,29 @@ function submit(identifier: string, password: string) {
 }
 
 describe("Login", () => {
+  it("keeps the login button idle while the logo navigates home", async () => {
+    let finishLoading!: () => void;
+    const homeLoaded = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+    const router = createMemoryRouter(
+      [
+        { path: "/login", action: clientAction, element: <Login /> },
+        { path: "/", loader: () => homeLoaded, element: <p>Home</p> },
+      ],
+      { initialEntries: ["/login"] },
+    );
+    render(<RouterProvider router={router} />);
+    fireEvent.click(screen.getByRole("link", { name: PRODUCT.name }));
+    expect(router.state.navigation.state).toBe("loading");
+    expect(screen.getByRole("button", { name: "Log in" })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await act(async () => {
+      finishLoading();
+    });
+    expect(await screen.findByText("Home")).toBeVisible();
+  });
+
   it("authenticates and returns to the protected page that was requested", async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { account }));
     const router = renderLogin("/login?redirectTo=%2Faccount");

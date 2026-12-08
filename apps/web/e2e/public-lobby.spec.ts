@@ -170,13 +170,11 @@ test("the host prepares another public round without reconnecting participants",
     await expect(
       guest.getByRole("region", { name: "Round results" }),
     ).toBeVisible();
-    await expect(
-      guest.getByRole("button", { name: "Continue to Next Round" }),
-    ).toHaveCount(0);
+    await expect(guest.getByRole("button", { name: "Next round" })).toHaveCount(
+      0,
+    );
   }
-  await page
-    .getByRole("button", { name: "Continue to Next Round", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Next round", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Start debate", exact: true }),
   ).toBeDisabled();
@@ -194,7 +192,7 @@ test("the host prepares another public round without reconnecting participants",
       guest.getByRole("region", { name: "Round results" }),
     ).toHaveCount(0);
     await expect(
-      guest.getByText("Waiting for the host to start."),
+      guest.getByRole("region", { name: "Lobby readiness" }),
     ).toBeVisible();
     await expect(guest).toHaveURL(roomUrls[index]);
   }
