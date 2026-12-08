@@ -28,7 +28,7 @@ if (config.DEV_DATABASE_RESET === "true") {
   await orm.migrator.up();
 }
 if (config.DEV_DATABASE_RESET === "true")
-  await seedDemoTopics(config.DATABASE_URL, "DEBATE26");
+  await seedDemoTopics(config.DATABASE_URL, "DEBATE26", true);
 const app = await buildApp({
   invitationSecret: config.LIVEKIT_API_SECRET,
   mail: smtpDelivery(config.SMTP_HOST, config.SMTP_PORT),

@@ -27,7 +27,8 @@ export function RoundHistory({
       <DialogTrigger
         render={
           <Button
-            className="size-12 sm:w-auto sm:px-3"
+            aria-label={label}
+            className="size-12"
             size="icon-lg"
             title={label}
             type="button"
@@ -36,7 +37,6 @@ export function RoundHistory({
         }
       >
         <HistoryIcon aria-hidden="true" />
-        <span className="sr-only sm:not-sr-only">{label}</span>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>

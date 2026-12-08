@@ -1,3 +1,4 @@
+import { NotebookPenIcon } from "lucide-react";
 import { usePreparationLibrary } from "~/lib/preparation-library";
 import { useEffect, useState } from "react";
 import { Button } from "~/components/ui/button";
@@ -18,7 +19,7 @@ import {
   type Evidence,
 } from "~/lib/local-library";
 
-export function PreparationTools() {
+export function PreparationTools({ iconOnly = false }: { iconOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
   return (
@@ -33,8 +34,18 @@ export function PreparationTools() {
           setOpen(next);
       }}
     >
-      <DialogTrigger render={<Button variant="outline" />}>
-        Preparation
+      <DialogTrigger
+        render={
+          <Button
+            aria-label="Preparation"
+            title="Preparation"
+            size={iconOnly ? "icon" : "default"}
+            variant="secondary"
+          />
+        }
+      >
+        <NotebookPenIcon aria-hidden="true" />
+        {iconOnly ? null : "Preparation"}
       </DialogTrigger>
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>

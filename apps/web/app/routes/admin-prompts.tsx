@@ -16,7 +16,7 @@ import {
   useNavigation,
 } from "react-router";
 
-import { SiteHeader } from "~/components/site-header";
+import { AdminLayout } from "~/components/admin-layout";
 import { Alert, AlertDescription } from "~/components/ui/alert";
 import { Button } from "~/components/ui/button";
 import {
@@ -225,17 +225,11 @@ export default function AdminPrompts() {
 
   return (
     <>
-      <SiteHeader account={account} />
-      <main className="mx-auto grid w-full max-w-4xl gap-8 px-4 py-10 sm:px-6 sm:py-14">
-        <header className="grid gap-2">
-          <h1 className="font-editorial text-3xl font-semibold tracking-tight">
-            Pre-written prompts
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Add, edit, or remove prompts available to everyone.
-          </p>
-        </header>
-
+      <AdminLayout
+        account={account}
+        title="Pre-written prompts"
+        description="Add, edit, or remove prompts available to everyone."
+      >
         {result?.message ? (
           <Alert variant="destructive">
             <AlertDescription>{result.message}</AlertDescription>
@@ -259,13 +253,13 @@ export default function AdminPrompts() {
 
         <section className="grid gap-4" aria-labelledby="add-prompt-heading">
           <h2
-            className="font-editorial text-xl font-semibold"
+            className="font-editorial text-2xl font-semibold"
             id="add-prompt-heading"
           >
             Add a prompt
           </h2>
           <Form
-            className="grid gap-4 rounded-lg border p-4 sm:grid-cols-2"
+            className="grid gap-4 rounded-lg bg-background p-4 sm:grid-cols-2 sm:p-6"
             method="post"
           >
             <input name="intent" type="hidden" value="create" />
@@ -274,7 +268,11 @@ export default function AdminPrompts() {
                 result?.status === "invalid-create" ? result.fieldErrors : {}
               }
             />
-            <Button className="sm:col-span-2" disabled={busy} type="submit">
+            <Button
+              className="justify-self-start sm:col-span-2"
+              disabled={busy}
+              type="submit"
+            >
               Add prompt
             </Button>
           </Form>
@@ -282,14 +280,14 @@ export default function AdminPrompts() {
 
         <section className="grid gap-4" aria-labelledby="prompt-list-heading">
           <h2
-            className="font-editorial text-xl font-semibold"
+            className="font-editorial text-2xl font-semibold"
             id="prompt-list-heading"
           >
             Prompt library ({prompts.length})
           </h2>
           {prompts.map((prompt) => (
             <article
-              className="grid gap-3 rounded-lg border p-4"
+              className="grid gap-4 rounded-lg bg-background p-4 sm:p-6"
               key={prompt.id}
             >
               <Form className="grid gap-4 sm:grid-cols-2" method="post">
@@ -304,22 +302,24 @@ export default function AdminPrompts() {
                   }
                   promptId={prompt.id}
                 />
-                <Button disabled={busy} type="submit">
-                  Save changes
-                </Button>
+                <div className="flex flex-wrap gap-2 sm:col-span-2">
+                  <Button disabled={busy} type="submit">
+                    Save changes
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => setPromptToRemove(prompt)}
+                    type="button"
+                    variant="destructive"
+                  >
+                    Remove prompt
+                  </Button>
+                </div>
               </Form>
-              <Button
-                disabled={busy}
-                onClick={() => setPromptToRemove(prompt)}
-                type="button"
-                variant="destructive"
-              >
-                Remove prompt
-              </Button>
             </article>
           ))}
         </section>
-      </main>
+      </AdminLayout>
       <Dialog
         open={promptToRemove !== null}
         onOpenChange={(open) => {
