@@ -105,6 +105,12 @@ test("the standalone anonymous reset restores demo data, closes rooms, and empti
         ).ok(),
       ).toBe(true);
     }
+    const publicInbox = await anonymous.request.get("/mail/api/v1/messages");
+    expect(publicInbox.ok()).toBe(true);
+    expect((await publicInbox.json()).total).toBe(0);
+    const mailboxPage = await anonymous.newPage();
+    await mailboxPage.goto("/mail/");
+    await expect(mailboxPage).toHaveTitle(/Mailpit/);
     await expect(page).toHaveURL(/\/$/);
     expect(
       (

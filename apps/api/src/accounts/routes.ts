@@ -25,7 +25,6 @@ export type AccountRoutesOptions = {
   debateResults: DebateResultStore;
   mail?: MailDelivery;
   publicOrigin?: string;
-  mailboxAccountIds?: string[];
   adminEmails?: string[];
   secureCookies: boolean;
 };
@@ -34,15 +33,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
   AccountRoutesOptions
 > = async (
   app,
-  {
-    accounts,
-    debateResults,
-    secureCookies,
-    mail,
-    publicOrigin,
-    mailboxAccountIds,
-    adminEmails,
-  },
+  { accounts, debateResults, secureCookies, mail, publicOrigin, adminEmails },
 ) => {
   const adminEmailSet = new Set(
     adminEmails?.map((email) => email.trim().toLowerCase()).filter(Boolean),
@@ -63,10 +54,7 @@ export const accountRoutes: FastifyPluginAsyncZod<
       ? await accounts.findSessionAccount(token)
       : undefined;
     if (!account) return undefined;
-    const withMailboxAccess = mailboxAccountIds?.includes(account.id)
-      ? { ...account, mailboxAccess: true as const }
-      : account;
-    return withAdminAccess(withMailboxAccess);
+    return withAdminAccess(account);
   }
 
   async function startSession(reply: FastifyReply, accountId: string) {

@@ -57,7 +57,6 @@ export const updateAccountBodySchema = z.strictObject({
 });
 
 export const accountSchema = z.strictObject({
-  mailboxAccess: z.literal(true).optional(),
   isAdmin: z.literal(true).optional(),
   id: z.uuid(),
   displayName: displayNameSchema,

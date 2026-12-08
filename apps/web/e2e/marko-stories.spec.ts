@@ -15,7 +15,7 @@ async function enter(page: Page, join: JoinResult) {
   await page.goto(`/debates/${join.topicId}`);
 }
 
-test("shares a private invitation with a separate guest session and captures host email in the protected mailbox", async ({
+test("shares a private invitation with a separate guest session and captures host email in the public demo mailbox", async ({
   page,
   browser,
   trackLobby,
@@ -68,7 +68,7 @@ test("shares a private invitation with a separate guest session and captures hos
     await expect(
       guest.getByRole("heading", { name: host.topicTitle }),
     ).toBeVisible();
-    expect((await guest.request.get("/mail/")).status()).toBe(403);
+    expect((await guest.request.get("/mail/")).status()).toBe(200);
     await page
       .getByLabel("Recipient email")
       .fill(`teacher_${Date.now()}@example.test`);
@@ -78,7 +78,7 @@ test("shares a private invitation with a separate guest session and captures hos
     await expect(
       page.getByText("Invitation submitted to the mailbox."),
     ).toBeVisible();
-    const mailbox = await page.request.get("/mail/api/v1/messages");
+    const mailbox = await guest.request.get("/mail/api/v1/messages");
     expect(mailbox.ok()).toBeTruthy();
     expect(await mailbox.text()).toContain("Join the debate");
     await page.goto("/mail/");

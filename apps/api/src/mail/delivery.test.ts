@@ -1,25 +1,24 @@
-import { afterEach, expect, it } from "vitest";
+import Fastify from "fastify";
+import { expect, it } from "vitest";
 import { buildApp } from "../app.js";
 import { createMemoryAccountStore } from "../accounts/store.js";
 import { createMemoryPrivateLobbyStore } from "../lobbies/store.js";
 import { SESSION_COOKIE } from "../accounts/routes.js";
 import { linkEmail } from "./delivery.js";
 
-const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
-afterEach(async () => {
-  await Promise.all(apps.splice(0).map((app) => app.close()));
-});
-it("keeps captured mail private and exposes access only to configured mailbox readers", async () => {
-  const accounts = createMemoryAccountStore();
-  const created = await accounts.create({
-    username: "reader",
-    email: "reader@example.test",
-    passwordHash: "unused",
+it("proxies the demo mailbox UI and API without an account and strips app credentials", async () => {
+  const mailbox = Fastify();
+  let forwardedCookie: string | undefined;
+  let forwardedAuthorization: string | undefined;
+  mailbox.get("/mail/", (request) => {
+    forwardedCookie = request.headers.cookie;
+    forwardedAuthorization = request.headers.authorization;
+    return "Mailpit demo inbox";
   });
-  if (!("account" in created)) throw new Error("Fixture account missing");
-  const { token } = await accounts.createSession(created.account.id);
+  mailbox.get("/mail/api/v1/messages", () => ({ total: 0, messages: [] }));
+  const upstream = await mailbox.listen({ host: "127.0.0.1", port: 0 });
   const app = await buildApp({
-    accounts,
+    accounts: createMemoryAccountStore(),
     privateLobbies: createMemoryPrivateLobbyStore(),
     livekit: {
       async issueToken() {
@@ -37,29 +36,43 @@ it("keeps captured mail private and exposes access only to configured mailbox re
     },
     livekitPublicUrl: "ws://localhost:7880",
     tokenTtlSeconds: 60,
-    mailpitUrl: "http://127.0.0.1:1",
-    mailboxAccountIds: [created.account.id],
+    mailpitUrl: upstream,
   });
-  apps.push(app);
-  expect((await app.inject({ method: "GET", url: "/mail/" })).statusCode).toBe(
-    403,
-  );
-  const cookies = { [SESSION_COOKIE]: token };
-  expect(
-    (
-      await app.inject({ method: "GET", url: "/api/auth/session", cookies })
-    ).json().account.mailboxAccess,
-  ).toBe(true);
-  expect(
-    (
-      await app.inject({
-        method: "GET",
-        url: "/mail/",
-        cookies,
-        headers: { origin: "https://unrelated.example" },
-      })
-    ).statusCode,
-  ).toBe(403);
+  try {
+    const page = await app.inject({ method: "GET", url: "/mail/" });
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toBe("Mailpit demo inbox");
+    const messages = await app.inject({
+      method: "GET",
+      url: "/mail/api/v1/messages",
+    });
+    expect(messages.statusCode).toBe(200);
+    expect(messages.json()).toEqual({ total: 0, messages: [] });
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/mail/",
+          cookies: { [SESSION_COOKIE]: "expired" },
+          headers: { authorization: "Bearer unrelated-app-token" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(forwardedCookie).toBeUndefined();
+    expect(forwardedAuthorization).toBeUndefined();
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/mail/",
+          headers: { origin: "https://unrelated.example" },
+        })
+      ).statusCode,
+    ).toBe(403);
+  } finally {
+    await app.close();
+    await mailbox.close();
+  }
 });
 it("escapes user content in the shared HTML email while keeping a plain text alternative", () => {
   const email = linkEmail(

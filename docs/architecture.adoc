@@ -317,7 +317,9 @@ application submits email over internal SMTP; Mailpit captures it for inspection
 and does not deliver it to external inboxes. The application proxies its UI and
 WebSocket updates at `/mail/` under the application's existing origin.
 
-Mailbox access is assigned through configured account IDs. Each mailbox request
-requires a current session belonging to an allowed account. Mailpit's HTTP and
-SMTP ports are reachable only within the local stack or through host loopback on
-the server. Production and staging use separate ports and mail volumes.
+The shared demonstration inbox at `/mail/` is public and requires no account in
+either environment. The proxy checks the Origin host when supplied and strips
+application cookies and authorization headers before forwarding requests to
+Mailpit. Mailpit's HTTP and SMTP ports are reachable only within the local stack
+or through host loopback on the server. Production and staging use separate ports and mail
+volumes.

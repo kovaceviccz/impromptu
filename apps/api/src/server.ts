@@ -49,9 +49,6 @@ const app = await buildApp({
   mail: smtpDelivery(config.SMTP_HOST, config.SMTP_PORT),
   publicOrigin: config.PUBLIC_ORIGIN,
   mailpitUrl: config.MAILPIT_URL,
-  mailboxAccountIds: config.MAILBOX_ACCOUNT_IDS.split(",")
-    .map((id) => id.trim())
-    .filter(Boolean),
   adminEmails: config.ADMIN_EMAILS.split(",")
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean),
