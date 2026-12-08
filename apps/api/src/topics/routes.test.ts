@@ -1518,7 +1518,7 @@ describe("API contracts", () => {
       },
     });
     expect(nonHost.statusCode).toBe(403);
-    const missingSpectator = await app.inject({
+    const unreadyDebaters = await app.inject({
       method: "POST",
       url: "/api/topics/dream-cheating/start",
       payload: {
@@ -1527,13 +1527,10 @@ describe("API contracts", () => {
         roundId: null,
       },
     });
-    expect(missingSpectator.statusCode).toBe(409);
-    connectedDebaters.push({
-      identity: "spectator",
-      displayName: "Viewer",
-      role: "spectator",
-      sideIndex: null,
-    });
+    expect(unreadyDebaters.statusCode).toBe(409);
+    expect(unreadyDebaters.json().message).toBe(
+      "Both debaters must be ready before starting the round.",
+    );
 
     await readyDebaters(app, "dream-cheating", "dream-cheating", second.token);
     const started = await app.inject({

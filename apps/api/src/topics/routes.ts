@@ -1657,12 +1657,10 @@ export const topicRoutes: FastifyPluginAsyncZod<TopicRoutesOptions> = async (
           ) ||
           debaterSides.size !== 2 ||
           !debaterSides.has(0) ||
-          !debaterSides.has(1) ||
-          !participants.some((participant) => participant.role === "spectator")
+          !debaterSides.has(1)
         ) {
           return reply.code(409).send({
-            message:
-              "Both debater positions and at least one spectator must be in the lobby to start.",
+            message: "Both debater positions must be filled to start.",
           });
         }
 
