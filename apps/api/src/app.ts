@@ -9,7 +9,6 @@ import {
 } from "./preparation/store.js";
 import httpProxy from "@fastify/http-proxy";
 import type { MailDelivery } from "./mail/delivery.js";
-import { SESSION_COOKIE } from "./accounts/routes.js";
 import { fileURLToPath } from "node:url";
 
 import cookie from "@fastify/cookie";
@@ -52,7 +51,6 @@ type BuildAppOptions = {
   mail?: MailDelivery;
   publicOrigin?: string;
   mailpitUrl?: string;
-  mailboxAccountIds?: string[];
   adminEmails?: string[];
   checkDatabase?: () => Promise<void>;
   accounts: AccountStore;
@@ -124,7 +122,6 @@ export async function buildApp(options: BuildAppOptions) {
     secureCookies: options.secureCookies ?? false,
     mail: options.mail,
     publicOrigin: options.publicOrigin,
-    mailboxAccountIds: options.mailboxAccountIds,
     adminEmails: options.adminEmails,
   });
   await app.register(reportRoutes, {
@@ -173,12 +170,6 @@ export async function buildApp(options: BuildAppOptions) {
           return reply.code(403).send({
             message: "Mailbox requests must use the application origin.",
           });
-        const token = request.cookies[SESSION_COOKIE];
-        const account = token
-          ? await options.accounts.findSessionAccount(token)
-          : undefined;
-        if (!account || !options.mailboxAccountIds?.includes(account.id))
-          return reply.code(403).send({ message: "Mailbox access required." });
         return undefined;
       },
       replyOptions: {
